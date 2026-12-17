@@ -1,7 +1,11 @@
 # OmaDo
 
-An ultra-lightweight, native tasks manager with support for **Microsoft To Do** Sync. Designed specifically for **Omarchy**.
 
+## ⚠️ Microsoft To Do Deprecation Notice
+Microsoft To Do sync will be discontinued in the next major update, as Microsoft To Do is shutting down completely in July 2027. I am working on my own sync engine for the next major OmaDo update. There is not ETA but it will be before Microsoft drops To Do completely.
+
+---
+An ultra-lightweight, native tasks manager with support for **Microsoft To Do** Sync. Designed specifically for **Omarchy**.
 https://github.com/user-attachments/assets/3a419c44-0693-410c-b356-73b26e30a7de
 
 
