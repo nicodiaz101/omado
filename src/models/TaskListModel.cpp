@@ -100,14 +100,6 @@ void TaskListModel::createList(const QString &name, const QString &icon) {
 
     m_repo->createList(l);
 
-    if (m_graph) {
-        m_graph->createList(l.displayName, [this, localId = l.id](bool ok, const QJsonObject &obj, const QString &) {
-            if (ok && m_repo) {
-                QString remoteId = obj.value("id").toString();
-                m_repo->updateListRemoteId(localId, remoteId);
-            }
-        });
-    }
     if (m_sync) {
         m_sync->scheduleSync(500);
     }
@@ -144,9 +136,6 @@ void TaskListModel::renameList(const QString &id, const QString &newName) {
 
             m_repo->updateList(m_lists[i]);
 
-            if (m_graph && !m_lists[i].remoteId.isEmpty()) {
-                m_graph->updateList(m_lists[i].remoteId, fullDisplayName, nullptr);
-            }
             if (m_sync) {
                 m_sync->scheduleSync(500);
             }
@@ -182,9 +171,6 @@ void TaskListModel::setListIcon(const QString &id, const QString &emoji) {
 
             m_repo->updateList(m_lists[i]);
 
-            if (m_graph && !m_lists[i].remoteId.isEmpty()) {
-                m_graph->updateList(m_lists[i].remoteId, fullDisplayName, nullptr);
-            }
             if (m_sync) {
                 m_sync->scheduleSync(500);
             }
@@ -218,16 +204,12 @@ QString TaskListModel::getListName(const QString &id) const {
 void TaskListModel::deleteList(const QString &id) {
     if (!m_repo || id.isEmpty()) return;
     for (int i = 0; i < m_lists.count(); ++i) {
-        if (m_lists[i].id == id && !m_lists[i].isSpecial) {
-            QString remoteId = m_lists[i].remoteId;
+        if (m_lists[i].id == id && !m_lists[i].isSpecial && m_lists[i].id != QLatin1String("default-tasks")) {
             beginRemoveRows(QModelIndex(), i, i);
             m_lists.removeAt(i);
             endRemoveRows();
             m_repo->deleteList(id);
 
-            if (m_graph && !remoteId.isEmpty()) {
-                m_graph->deleteList(remoteId, nullptr);
-            }
             if (m_sync) {
                 m_sync->scheduleSync(500);
             }

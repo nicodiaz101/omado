@@ -56,6 +56,7 @@ public:
     int overdueCount() const { return m_overdueTasks.count(); }
     QVariantList overdueSuggestions() const;
     Q_INVOKABLE void rescheduleForMyDay(const QString &taskId);
+    Q_INVOKABLE void rescheduleAllOverdueForMyDay();
 
     bool hideCompleted() const { return m_hideCompleted; }
     void setHideCompleted(bool hide);
@@ -66,6 +67,7 @@ public:
 public slots:
     void loadTasks();
     void loadOverdueSuggestions();
+    void refreshCachedLists();
 
 public:
     void resetPreservingSelection(const std::function<void()> &mutation = nullptr);
@@ -76,9 +78,12 @@ public:
     Q_INVOKABLE void toggleTaskImportance(int row);
     Q_INVOKABLE void toggleTaskMyDay(int row);
     Q_INVOKABLE void updateTaskTitle(int row, const QString &title);
+    Q_INVOKABLE void updateTaskTitleById(const QString &taskId, const QString &title);
     Q_INVOKABLE void updateTaskBody(int row, const QString &body);
+    Q_INVOKABLE void updateTaskBodyById(const QString &taskId, const QString &body);
     Q_INVOKABLE void updateTaskDueDate(int row, const QString &dueDate);
     Q_INVOKABLE void updateTaskReminder(int row, const QString &reminderAt);
+    Q_INVOKABLE void updateTaskRecurrence(int row, const QString &recurrence);
     Q_INVOKABLE void deleteTask(int row);
 
     Q_INVOKABLE void addStep(int row, const QString &stepTitle);

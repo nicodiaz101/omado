@@ -343,6 +343,32 @@ Item {
                     model: TaskModel
                     delegate: TaskDelegate {}
 
+                    section.property: TaskModel.currentListId === "special-schedule" ? "dueDate" : ""
+                    section.criteria: ViewSection.FullString
+                    section.delegate: Item {
+                        width: listView.width
+                        height: 28
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: {
+                                var todayIso = Qt.formatDate(new Date(), "yyyy-MM-dd")
+                                var tom = new Date()
+                                tom.setDate(tom.getDate() + 1)
+                                var tomIso = Qt.formatDate(tom, "yyyy-MM-dd")
+                                if (section === todayIso) return qsTr("Today") + " — " + section
+                                if (section === tomIso) return qsTr("Tomorrow") + " — " + section
+                                return section
+                            }
+                            color: Theme.subtext
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 11
+                            font.bold: true
+                        }
+                    }
+
                     // Empty state placeholder
                     Column {
                         anchors.centerIn: parent

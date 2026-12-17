@@ -20,10 +20,84 @@
 #include <QCommandLineOption>
 #include <QIcon>
 #include <QtDBus/QDBusConnection>
+#include <QtDBus/QDBusMessage>
+#include <QtDBus/QDBusContext>
+#include <QLocalSocket>
+#include <QTimer>
 #include <QDebug>
 #include <QTextStream>
-#include <QProcess>
 #include <QLoggingCategory>
+
+namespace {
+
+void sendHyprlandIpcCommand(const QByteArray &command) {
+    QString sig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    if (sig.isEmpty()) return;
+
+    QString runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    QString socketPath = !runtimeDir.isEmpty()
+        ? QStringLiteral("%1/hypr/%2/.socket.sock").arg(runtimeDir, sig)
+        : QStringLiteral("/tmp/hypr/%1/.socket.sock").arg(sig);
+
+    QLocalSocket sock;
+    sock.connectToServer(socketPath);
+    if (sock.waitForConnected(100)) {
+        sock.write(command);
+        sock.flush();
+        sock.waitForBytesWritten(100);
+        sock.disconnectFromServer();
+    }
+}
+
+} // namespace
+
+class GuiDBusRefreshBridge : public QObject, protected QDBusContext {
+    Q_OBJECT
+public:
+    GuiDBusRefreshBridge(TaskModel *taskModel, TaskListModel *listModel, const QString &selfService, QObject *parent = nullptr)
+        : QObject(parent), m_taskModel(taskModel), m_listModel(listModel), m_selfService(selfService)
+    {
+        m_debounceTimer.setSingleShot(true);
+        m_debounceTimer.setInterval(60);
+        connect(&m_debounceTimer, &QTimer::timeout, this, [this]() {
+            if (m_reloadLists && m_listModel) {
+                m_listModel->loadLists();
+            }
+            if (m_reloadTasks && m_taskModel) {
+                m_taskModel->loadTasks();
+            }
+            m_reloadLists = false;
+            m_reloadTasks = false;
+        });
+    }
+
+public slots:
+    void onTasksChanged(const QString &listId, const QDBusMessage &msg) {
+        Q_UNUSED(listId);
+        if (!m_selfService.isEmpty() && msg.service() == m_selfService) {
+            return; // Ignorar auto-eco emitido por esta misma instancia GUI
+        }
+        m_reloadTasks = true;
+        m_reloadLists = true;
+        m_debounceTimer.start();
+    }
+
+    void onTodayTasksChanged(const QDBusMessage &msg) {
+        if (!m_selfService.isEmpty() && msg.service() == m_selfService) {
+            return; // Ignorar auto-eco emitido por esta misma instancia GUI
+        }
+        m_reloadTasks = true;
+        m_debounceTimer.start();
+    }
+
+private:
+    TaskModel *m_taskModel = nullptr;
+    TaskListModel *m_listModel = nullptr;
+    QString m_selfService;
+    QTimer m_debounceTimer;
+    bool m_reloadTasks = false;
+    bool m_reloadLists = false;
+};
 
 int main(int argc, char *argv[])
 {
@@ -59,7 +133,7 @@ int main(int argc, char *argv[])
             quickAddInitialText = textParts.join(QLatin1Char(' '));
             break;
         } else if (arg == "--version" || arg == "-v") {
-            QTextStream(stdout) << "OmaDo v2.0.1 (Omarchy 4.5)" << Qt::endl;
+            QTextStream(stdout) << "OmaDo v2.0.2 (Omarchy 4.5)" << Qt::endl;
             return 0;
         } else if (arg == "--help" || arg == "-h") {
             QTextStream(stdout) << "Uso: omado [opciones] [comando]\n\n"
@@ -69,10 +143,11 @@ int main(int argc, char *argv[])
                                 << "  -v, --version                 Mostrar versión\n"
                                 << "  -h, --help                    Mostrar esta ayuda\n\n"
                                 << "Comandos CLI:\n"
-                                << "  add \"<texto>\" [--today]        Crear tarea con lenguaje natural\n"
-                                << "  list [--today] [--json]          Listar tareas o listas\n"
-                                << "  done <task-id>                   Marcar tarea como completada\n"
-                                << "  reschedule <task-id>             Reprogramar tarea para Mi Día\n";
+                                << "  add \"<texto>\" [--today|--my-day]   Crear tarea con lenguaje natural\n"
+                                << "  list [--today|--overdue] [--json]  Listar tareas o listas\n"
+                                << "  done <task-id>                     Marcar tarea como completada\n"
+                                << "  reschedule <task-id>               Reprogramar tarea para Mi Día\n"
+                                << "  sync                               Solicitar sincronización al daemon\n";
             return 0;
         } else if (!arg.startsWith("-")) {
             // Comandos CLI (add, list, done, reschedule)
@@ -87,7 +162,7 @@ int main(int argc, char *argv[])
         QCoreApplication app(argc, argv);
         app.setOrganizationName("omacom-io");
         app.setApplicationName("OmaDo");
-        app.setApplicationVersion("2.0.1");
+        app.setApplicationVersion("2.0.2");
 
         Database db;
         if (!db.initialize()) {
@@ -101,7 +176,11 @@ int main(int argc, char *argv[])
         QCoreApplication app(argc, argv);
         app.setOrganizationName("omacom-io");
         app.setApplicationName("OmaDo");
-        app.setApplicationVersion("2.0.1");
+        app.setApplicationVersion("2.0.2");
+
+        // Instalar traductor en vivo para notificaciones localizadas desde el daemon
+        Translator daemonTranslator(nullptr, &app);
+        app.installTranslator(&daemonTranslator);
 
         Database db;
         if (!db.initialize()) {
@@ -121,13 +200,33 @@ int main(int argc, char *argv[])
 
         DaemonService daemonService(&repo);
         QObject::connect(&reminderService, &ReminderService::reminderActionProcessed,
-                         &daemonService, [&daemonService](const QString &taskId, const QString &actionKey) {
+                         &daemonService, [&daemonService, &authManager, &syncEngine](const QString &taskId, const QString &actionKey) {
             Q_UNUSED(taskId);
             Q_UNUSED(actionKey);
             emit daemonService.TodayTasksChanged();
             emit daemonService.TasksChanged(QString());
+            if (authManager.isAuthenticated()) {
+                syncEngine.scheduleSync(1000);
+            }
+        });
+        QObject::connect(&daemonService, &DaemonService::TasksChanged, &syncEngine, [&authManager, &syncEngine](const QString &) {
+            if (authManager.isAuthenticated()) {
+                syncEngine.scheduleSync(1000);
+            }
         });
         QObject::connect(&daemonService, &DaemonService::SyncRequested, &syncEngine, &SyncEngine::syncNow);
+        QObject::connect(&daemonService, &DaemonService::SyncScheduled, &syncEngine, &SyncEngine::scheduleSync);
+        QObject::connect(&daemonService, &DaemonService::AuthChangedRequested, &authManager, [&authManager, &syncEngine]() {
+            authManager.checkSavedCredentials([&authManager, &syncEngine](bool ok) {
+                if (!ok) {
+                    authManager.clearMemorySession();
+                    syncEngine.stopPeriodicSync();
+                } else {
+                    syncEngine.startPeriodicSync();
+                    syncEngine.scheduleSync(200);
+                }
+            });
+        });
         QObject::connect(&syncEngine, &SyncEngine::syncStarted, &daemonService, &DaemonService::SyncStarted);
         QObject::connect(&syncEngine, &SyncEngine::syncFinished, &daemonService, [&daemonService](bool success, const QString &message) {
             emit daemonService.SyncFinished(success, message);
@@ -148,7 +247,7 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     app.setOrganizationName("omacom-io");
     app.setApplicationName("OmaDo");
-    app.setApplicationVersion("2.0.1");
+    app.setApplicationVersion("2.0.2");
     app.setDesktopFileName(QStringLiteral("omado"));
     QIcon appIcon = QIcon::fromTheme(QStringLiteral("omado"), QIcon(QStringLiteral(":/OmaDo/icons/omado.svg")));
     if (appIcon.isNull()) {
@@ -187,6 +286,11 @@ int main(int argc, char *argv[])
     TaskListModel *listModel = new TaskListModel(repo, nullptr, syncEngine, &app);
     TaskModel *taskModel = new TaskModel(repo, nullptr, syncEngine, &app);
 
+    QObject::connect(listModel, &QAbstractItemModel::modelReset, taskModel, &TaskModel::refreshCachedLists);
+    QObject::connect(listModel, &QAbstractItemModel::rowsInserted, taskModel, &TaskModel::refreshCachedLists);
+    QObject::connect(listModel, &QAbstractItemModel::rowsRemoved, taskModel, &TaskModel::refreshCachedLists);
+    QObject::connect(listModel, &QAbstractItemModel::dataChanged, taskModel, &TaskModel::refreshCachedLists);
+
     QObject::connect(syncEngine, &SyncEngine::syncFinished, listModel, [listModel, taskModel](bool ok, const QString &) {
         if (ok) {
             listModel->loadLists();
@@ -194,32 +298,25 @@ int main(int argc, char *argv[])
         }
     });
 
-    // Escuchar cambios D-Bus desde el daemon u otros procesos de Omarchy para refresco instantáneo
+    // Escuchar cambios D-Bus externos (daemon, CLI, quick-add, omado.panel) ignorando auto-eco de esta ventana GUI
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (bus.isConnected()) {
+        auto *dbusBridge = new GuiDBusRefreshBridge(taskModel, listModel, bus.baseService(), &app);
         bus.connect(
             QString(),
             QStringLiteral("/io/omarchy/OmaDo"),
             QStringLiteral("io.omarchy.OmaDo"),
             QStringLiteral("TodayTasksChanged"),
-            taskModel,
-            SLOT(loadTasks())
+            dbusBridge,
+            SLOT(onTodayTasksChanged(QDBusMessage))
         );
         bus.connect(
             QString(),
             QStringLiteral("/io/omarchy/OmaDo"),
             QStringLiteral("io.omarchy.OmaDo"),
             QStringLiteral("TasksChanged"),
-            taskModel,
-            SLOT(loadTasks())
-        );
-        bus.connect(
-            QString(),
-            QStringLiteral("/io/omarchy/OmaDo"),
-            QStringLiteral("io.omarchy.OmaDo"),
-            QStringLiteral("TasksChanged"),
-            listModel,
-            SLOT(loadLists())
+            dbusBridge,
+            SLOT(onTasksChanged(QString,QDBusMessage))
         );
     }
 
@@ -253,12 +350,9 @@ int main(int argc, char *argv[])
             engine.setInitialProperties(initialProps);
         }
 
-        // Si se ejecuta bajo Hyprland (Omarchy), asegurar que la ventana flote dinámicamente
+        // Si se ejecuta bajo Hyprland (Omarchy), asegurar que la ventana flote dinámicamente vía IPC nativo (sin QProcess)
         if (qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE")) {
-            QProcess::execute(QStringLiteral("hyprctl"), {
-                QStringLiteral("eval"),
-                QStringLiteral("if o and o.window then o.window({ title = \"OmaDo Quick Add\" }, { float = true, center = true, pin = true }) end")
-            });
+            sendHyprlandIpcCommand(QByteArrayLiteral("eval if o and o.window then o.window({ title = \"OmaDo Quick Add\" }, { float = true, center = true, pin = true }) end"));
         }
 
         engine.loadFromModule("OmaDo", "QuickAddWindow");
@@ -268,3 +362,5 @@ int main(int argc, char *argv[])
 
     return app.exec();
 }
+
+#include "main.moc"

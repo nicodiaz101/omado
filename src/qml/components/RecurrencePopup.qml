@@ -6,7 +6,7 @@ import OmaDo.Theme 1.0
 Popup {
     id: root
     width: 220
-    height: 180
+    height: 212
     padding: 8
     modal: false
     focus: true
@@ -31,7 +31,8 @@ Popup {
                 { id: "daily", label: qsTr("Daily") },
                 { id: "workdays", label: qsTr("Weekdays (Mon-Fri)") },
                 { id: "weekly", label: qsTr("Weekly") },
-                { id: "monthly", label: qsTr("Monthly") }
+                { id: "monthly", label: qsTr("Monthly") },
+                { id: "yearly", label: qsTr("Yearly") }
             ]
 
             delegate: Rectangle {
@@ -53,6 +54,7 @@ Popup {
                             if (modelData.id === "workdays") return qsTr("Weekdays (Mon-Fri)")
                             if (modelData.id === "weekly") return qsTr("Weekly")
                             if (modelData.id === "monthly") return qsTr("Monthly")
+                            if (modelData.id === "yearly") return qsTr("Yearly")
                             return modelData.label
                         }
                         color: Theme.foreground

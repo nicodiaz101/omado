@@ -204,6 +204,29 @@ private slots:
         m_repo->deleteTask(taskId).result();
         m_repo->deleteList(created.listId).result();
     }
+
+    void testEmojiPrefixedTargetListAndRateLimitSchedule() {
+        TaskList emojiList = m_repo->createList(QStringLiteral("🛒 Compras")).result();
+        QVERIFY(!emojiList.id.isEmpty());
+
+        QString taskId = m_daemon->CreateTaskFromNaturalText(QStringLiteral("Leche descremada #Compras"), false);
+        QVERIFY(!taskId.isEmpty());
+        Task created = m_repo->fetchTaskById(taskId).result();
+        QCOMPARE(created.listId, emojiList.id);
+        QCOMPARE(created.title, QStringLiteral("Leche descremada"));
+
+        // Verificar que RequestSync dentro de la ventana de cooldown emite SyncScheduled en lugar de ignorarse
+        QSignalSpy reqSpy(m_daemon, &DaemonService::SyncRequested);
+        QSignalSpy schedSpy(m_daemon, &DaemonService::SyncScheduled);
+        m_daemon->RequestSync();
+        m_daemon->RequestSync();
+        QCOMPARE(reqSpy.count(), 1);
+        QCOMPARE(schedSpy.count(), 1);
+        QVERIFY(schedSpy.first().at(0).toInt() > 0);
+
+        m_repo->deleteTask(taskId).result();
+        m_repo->deleteList(emojiList.id).result();
+    }
 };
 
 QTEST_MAIN(tst_DaemonService)

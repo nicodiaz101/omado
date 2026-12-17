@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include "core/Database.h"
 #include "models/LocalRepository.h"
 #include "models/TaskListModel.h"
@@ -13,6 +14,7 @@ private:
 
 private slots:
     void initTestCase() {
+        QStandardPaths::setTestModeEnabled(true);
         m_db = new Database(this);
         QVERIFY(m_db->initialize());
         m_repo = new LocalRepository(this);
@@ -73,6 +75,7 @@ private slots:
         QString listId = model.data(lastIdx, TaskListModel::IdRole).toString();
         QCOMPARE(model.getListName(listId), QString("Supermercado"));
         QCOMPARE(model.getListIcon(listId), QString("🛒"));
+        model.deleteList(listId);
     }
 
     void testRenameListPreservingIcon() {
@@ -92,6 +95,7 @@ private slots:
         QCOMPARE(model.data(idx, TaskListModel::DisplayNameRole).toString(), QString("🚀 Proyecto Alfa"));
         QCOMPARE(model.data(idx, TaskListModel::NameRole).toString(), QString("Proyecto Alfa"));
         QCOMPARE(model.data(idx, TaskListModel::IconRole).toString(), QString("🚀"));
+        model.deleteList(listId);
     }
 
     void testSetAndRemoveListIcon() {
@@ -120,6 +124,7 @@ private slots:
         QCOMPARE(model.data(idx, TaskListModel::IconRole).toString(), QString(""));
         QCOMPARE(model.data(idx, TaskListModel::NameRole).toString(), QString("Gimnasio"));
         QCOMPARE(model.data(idx, TaskListModel::DisplayNameRole).toString(), QString("Gimnasio"));
+        model.deleteList(listId);
     }
 };
 

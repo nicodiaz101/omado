@@ -22,7 +22,7 @@ public:
     QFuture<TaskList> createList(const QString &name);
     QFuture<TaskList> createList(const TaskList &list);
     QFuture<bool> updateList(const TaskList &list);
-    QFuture<bool> deleteList(const QString &id);
+    QFuture<bool> deleteList(const QString &id, bool recordForRemoteSync = true);
 
     QFuture<Task> createTask(const Task &task);
     QFuture<bool> updateTask(const Task &task);
@@ -45,6 +45,11 @@ public:
     QFuture<QList<Task>> getPendingReminders();
 
     // Sincronización remota
+    struct DeletedListRecord {
+        QString id;
+        QString remoteId;
+    };
+
     struct DeletedTaskRecord {
         QString id;
         QString remoteId;
@@ -59,9 +64,10 @@ public:
         QString listRemoteId;
     };
 
-    QString getListRemoteId(const QString &localListId);
     QFuture<bool> updateListRemoteId(const QString &listId, const QString &remoteId);
     QFuture<bool> markListSynced(const QString &listId);
+    QFuture<QList<DeletedListRecord>> fetchDeletedLists();
+    QFuture<bool> removeDeletedListRecord(const QString &id);
     QFuture<bool> updateTaskRemoteId(const QString &taskId, const QString &remoteId);
     QFuture<bool> markTaskSynced(const QString &taskId);
     QFuture<QList<DeletedTaskRecord>> fetchDeletedTasks();

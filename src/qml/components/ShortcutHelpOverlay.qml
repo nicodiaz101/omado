@@ -7,7 +7,7 @@ import OmaDo.Models 1.0
 Dialog {
     id: dialog
     width: 420
-    height: 380
+    height: 410
     modal: true
     focus: true
     anchors.centerIn: parent
@@ -75,6 +75,7 @@ Dialog {
                 { key: "Ctrl + 2", desc: qsTr("Go to Schedule") },
                 { key: "Ctrl + 3", desc: qsTr("Go to Tasks") },
                 { key: "Ctrl + R", desc: qsTr("Sync with Microsoft To Do") },
+                { key: "Ctrl + Q", desc: qsTr("Quit application") },
                 { key: "?", desc: qsTr("Show this help dialog") }
             ]
 

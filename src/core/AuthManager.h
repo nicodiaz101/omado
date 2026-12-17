@@ -16,6 +16,7 @@ class AuthManager : public QObject {
     Q_PROPERTY(QString userEmail READ userEmail NOTIFY userChanged)
     Q_PROPERTY(QString userName READ userName NOTIFY userChanged)
     Q_PROPERTY(QString clientId READ clientId WRITE setClientId NOTIFY clientIdChanged)
+    Q_PROPERTY(bool shouldShowMsToDoDeprecationNotice READ shouldShowMsToDoDeprecationNotice NOTIFY deprecationNoticeChanged)
 
 public:
     explicit AuthManager(KeychainStore *keychain, QObject *parent = nullptr);
@@ -28,13 +29,20 @@ public:
     QString clientId() const { return m_clientId; }
     void setClientId(const QString &id);
 
+    bool shouldShowMsToDoDeprecationNotice() const;
+    Q_INVOKABLE void dismissMsToDoDeprecationNotice();
+
     Q_INVOKABLE void startLogin();
     Q_INVOKABLE void logout();
+    void clearMemorySession();
     Q_INVOKABLE void checkSavedCredentials(std::function<void(bool success)> callback = nullptr);
 
     void ensureValidToken(std::function<void(const QString &accessToken, bool success)> callback);
     void refreshAccessToken(std::function<void(bool success)> callback = nullptr);
     QNetworkAccessManager *networkAccessManager();
+
+    void setTokenEndpointForTesting(const QString &url);
+    void setTokensForTesting(const QString &accessToken, const QString &refreshToken, const QDateTime &expiry);
 
     static QString generateCodeVerifier();
     static QString generateCodeChallenge(const QString &verifier);
@@ -43,6 +51,7 @@ signals:
     void authStatusChanged();
     void userChanged();
     void clientIdChanged();
+    void deprecationNoticeChanged();
     void authSuccess();
     void authFailed(const QString &error);
 
@@ -53,12 +62,14 @@ private:
     void exchangeCodeForTokens(const QString &code, const QString &redirectUri);
     void fetchUserProfile();
     void stopLocalServer();
+    void notifyDaemonAuthChanged();
 
     KeychainStore          *m_keychain = nullptr;
     QNetworkAccessManager  *m_nam = nullptr;
     QTcpServer             *m_server = nullptr;
 
     QString                 m_clientId;
+    QString                 m_tokenEndpoint;
     QString                 m_codeVerifier;
     QString                 m_accessToken;
     QString                 m_refreshToken;

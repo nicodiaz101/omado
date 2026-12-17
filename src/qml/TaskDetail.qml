@@ -16,6 +16,77 @@ Rectangle {
     property var task: TaskModel.selectedTask
     property int selectedIndex: TaskModel.selectedIndex
     property bool isOpen: selectedIndex >= 0 && task && task.id !== undefined
+    property string loadedTaskId: ""
+    property bool titleDirty: false
+    property bool bodyDirty: false
+    property bool isSyncingFields: false
+
+    function flushPendingEdits() {
+        bodySaveTimer.stop()
+        if (loadedTaskId === "") return
+        if (titleDirty) {
+            var cleanTitle = titleInput.text.trim()
+            if (cleanTitle.length > 0) {
+                TaskModel.updateTaskTitleById(loadedTaskId, cleanTitle)
+            }
+            titleDirty = false
+        }
+        if (bodyDirty) {
+            TaskModel.updateTaskBodyById(loadedTaskId, bodyArea.text)
+            bodyDirty = false
+        }
+    }
+
+    function syncFromSelectedTask() {
+        var newId = (root.task && root.task.id !== undefined) ? root.task.id : ""
+        var newTitle = (root.task && root.task.title !== undefined) ? root.task.title : ""
+        var newBody = (root.task && root.task.body !== undefined) ? root.task.body : ""
+
+        if (newId !== loadedTaskId) {
+            flushPendingEdits()
+            loadedTaskId = newId
+            isSyncingFields = true
+            titleInput.text = newTitle
+            bodyArea.text = newBody
+            isSyncingFields = false
+            titleDirty = false
+            bodyDirty = false
+        } else if (newId !== "") {
+            isSyncingFields = true
+            if (!titleInput.activeFocus && !titleDirty && titleInput.text !== newTitle) {
+                titleInput.text = newTitle
+            }
+            if (!bodyArea.activeFocus && !bodyDirty && bodyArea.text !== newBody) {
+                bodyArea.text = newBody
+            }
+            isSyncingFields = false
+        }
+    }
+
+    function getRecurrenceLabel(rec) {
+        if (rec === "daily") return qsTr("Daily")
+        if (rec === "workdays") return qsTr("Weekdays (Mon-Fri)")
+        if (rec === "weekly") return qsTr("Weekly")
+        if (rec === "monthly") return qsTr("Monthly")
+        if (rec === "yearly") return qsTr("Yearly")
+        return qsTr("Repeat")
+    }
+
+    onTaskChanged: syncFromSelectedTask()
+    Component.onCompleted: syncFromSelectedTask()
+    Component.onDestruction: flushPendingEdits()
+
+    Timer {
+        id: bodySaveTimer
+        interval: 500
+        repeat: false
+        onTriggered: {
+            if (root.loadedTaskId !== "" && root.bodyDirty) {
+                TaskModel.updateTaskBodyById(root.loadedTaskId, bodyArea.text)
+                root.bodyDirty = false
+            }
+        }
+    }
 
     visible: opacity > 0
     opacity: isOpen ? 1 : 0
@@ -55,7 +126,6 @@ Rectangle {
                     TextInput {
                         id: titleInput
                         Layout.fillWidth: true
-                        text: (root.task && root.task.title !== undefined) ? root.task.title : ""
                         color: Theme.foreground
                         font.family: "iA Writer Mono"
                         font.pixelSize: 14
@@ -63,9 +133,16 @@ Rectangle {
                         wrapMode: TextInput.Wrap
                         selectByMouse: true
 
+                        onTextEdited: {
+                            if (!root.isSyncingFields && root.loadedTaskId !== "") {
+                                root.titleDirty = true
+                            }
+                        }
+
                         onEditingFinished: {
-                            if (root.selectedIndex >= 0 && text.trim().length > 0) {
-                                TaskModel.updateTaskTitle(root.selectedIndex, text.trim())
+                            if (root.loadedTaskId !== "" && root.titleDirty && text.trim().length > 0) {
+                                TaskModel.updateTaskTitleById(root.loadedTaskId, text.trim())
+                                root.titleDirty = false
                             }
                         }
                     }
@@ -77,7 +154,7 @@ Rectangle {
 
                         AppIcon {
                             anchors.centerIn: parent
-                            name: "star"
+                            name: (root.task && root.task.importance === "high") ? "star-filled" : "star"
                             size: 18
                             color: (root.task && root.task.importance === "high") ? Theme.accent : Theme.border
                             opacity: (root.task && root.task.importance === "high") ? 1.0 : 0.4
@@ -106,7 +183,10 @@ Rectangle {
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: TaskModel.selectedIndex = -1
+                            onClicked: {
+                                root.flushPendingEdits()
+                                TaskModel.selectedIndex = -1
+                            }
                         }
                     }
                 }
@@ -355,6 +435,54 @@ Rectangle {
                         }
                     }
                 }
+
+                // Recurrence Button
+                Rectangle {
+                    id: recurrenceBtn
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 34
+                    radius: 4
+                    color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.03)
+
+                    property bool hasRecurrence: root.task && root.task.recurrence !== undefined && root.task.recurrence !== "" && root.task.recurrence !== "none"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 10
+
+                        AppIcon {
+                            name: "repeat"
+                            size: 15
+                            color: recurrenceBtn.hasRecurrence ? Theme.accent : Theme.foreground
+                            opacity: 0.7
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: recurrenceBtn.hasRecurrence ? root.getRecurrenceLabel(root.task.recurrence) : qsTr("Repeat")
+                            color: recurrenceBtn.hasRecurrence ? Theme.accent : Theme.foreground
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: detailRecurrencePicker.open()
+                    }
+
+                    RecurrencePopup {
+                        id: detailRecurrencePicker
+                        x: parent.width - width
+                        y: parent.height + 4
+                        onRecurrenceSelected: function(rec) {
+                            TaskModel.updateTaskRecurrence(root.selectedIndex, rec)
+                        }
+                    }
+                }
             }
 
             SectionSeparator { Layout.fillWidth: true }
@@ -388,7 +516,6 @@ Rectangle {
 
                         TextArea {
                             id: bodyArea
-                            text: (root.task && root.task.body !== undefined) ? root.task.body : ""
                             color: Theme.foreground
                             font.family: "iA Writer Mono"
                             font.pixelSize: 12
@@ -404,9 +531,18 @@ Rectangle {
                                 visible: bodyArea.text.length === 0
                             }
 
-                            onEditingFinished: {
-                                if (root.selectedIndex >= 0) {
-                                    TaskModel.updateTaskBody(root.selectedIndex, text)
+                            onTextChanged: {
+                                if (!root.isSyncingFields && root.loadedTaskId !== "") {
+                                    root.bodyDirty = true
+                                    bodySaveTimer.restart()
+                                }
+                            }
+
+                            onActiveFocusChanged: {
+                                if (!activeFocus && root.bodyDirty && root.loadedTaskId !== "") {
+                                    bodySaveTimer.stop()
+                                    TaskModel.updateTaskBodyById(root.loadedTaskId, text)
+                                    root.bodyDirty = false
                                 }
                             }
                         }
@@ -414,7 +550,7 @@ Rectangle {
                 }
             }
 
-            // Clickable URL chips detected in body note
+            // Clickable URL chips detected in title or body note
             Flow {
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
@@ -423,8 +559,8 @@ Rectangle {
                 visible: detectedUrls.length > 0
 
                 property var detectedUrls: {
-                    var text = (root.task && root.task.body !== undefined) ? root.task.body : ""
-                    var matches = text.match(/https?:\/\/[^\s]+/g)
+                    var combined = (titleInput.text || "") + "\n" + (bodyArea.text || "")
+                    var matches = combined.match(/https?:\/\/[^\s]+/g)
                     return matches ? matches : []
                 }
 

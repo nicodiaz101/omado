@@ -4,6 +4,7 @@
 #include <QUuid>
 #include "DaemonService.h"
 #include "models/LocalRepository.h"
+#include "models/TaskListModel.h"
 #include "TaskInputParser.h"
 #include <QtDBus/QDBusMetaType>
 #include <QDebug>
@@ -149,13 +150,20 @@ bool DaemonService::DeleteTask(const QString &taskId) {
 }
 
 void DaemonService::RequestSync() {
-    if (m_syncRateLimiter.isValid() && m_syncRateLimiter.elapsed() < 5000) {
-        qDebug() << "[DaemonService] RequestSync ignorado por limitación de tasa (<5s)";
+    if (m_syncRateLimiter.isValid() && m_syncRateLimiter.elapsed() < 3000) {
+        int remainingMs = qMax(200, 3000 - static_cast<int>(m_syncRateLimiter.elapsed()));
+        qDebug() << "[DaemonService] RequestSync diferido por cooldown (" << remainingMs << "ms)";
+        emit SyncScheduled(remainingMs);
         return;
     }
     m_syncRateLimiter.restart();
     qDebug() << "[DaemonService] Solicitud de sincronización recibida vía D-Bus";
     emit SyncRequested();
+}
+
+void DaemonService::NotifyAuthChanged() {
+    qDebug() << "[DaemonService] Notificación de cambio de sesión recibida vía D-Bus";
+    emit AuthChangedRequested();
 }
 
 QString DaemonService::CreateTaskFromNaturalText(const QString &rawInput, bool addToMyDay) {
@@ -171,7 +179,11 @@ QString DaemonService::CreateTaskFromNaturalText(const QString &rawInput, bool a
         auto lists = m_repository->fetchLists().result();
         bool found = false;
         for (const auto &l : lists) {
-            if (l.displayName.compare(parsed.targetListName, Qt::CaseInsensitive) == 0) {
+            if (l.isSpecial) continue;
+            QString emoji, cleanName;
+            TaskListModel::parseDisplayName(l.displayName, emoji, cleanName);
+            if (cleanName.compare(parsed.targetListName, Qt::CaseInsensitive) == 0 ||
+                l.displayName.compare(parsed.targetListName, Qt::CaseInsensitive) == 0) {
                 targetListId = l.id;
                 found = true;
                 break;

@@ -13,6 +13,8 @@ Rectangle {
     color: Theme.surface
 
     property string inlineRenameId: ""
+    signal requestMsLogin()
+    signal requestDeprecationInfo()
 
     ColumnLayout {
         anchors.fill: parent
@@ -400,7 +402,7 @@ Rectangle {
                     if (AuthManager.isAuthenticated) {
                         userMenu.open()
                     } else if (!AuthManager.isAuthenticating) {
-                        AuthManager.startLogin()
+                        root.requestMsLogin()
                     }
                 }
             }
@@ -508,12 +510,53 @@ Rectangle {
                         }
                     }
 
+                    // Deprecation notice info action
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        radius: 6
+                        color: mouseAreaMenuDeprecation.containsMouse ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.10) : "transparent"
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            spacing: 8
+
+                            AppIcon {
+                                name: "alert-triangle"
+                                size: 13
+                                color: Theme.accent
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("MS To Do deprecation info")
+                                color: Theme.accent
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        MouseArea {
+                            id: mouseAreaMenuDeprecation
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                userMenu.close()
+                                root.requestDeprecationInfo()
+                            }
+                        }
+                    }
+
                     // Log out action
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 32
                         radius: 6
-                        color: mouseAreaMenuLogout.containsMouse ? Qt.rgba(1.0, 0.33, 0.33, 0.12) : "transparent"
+                        color: mouseAreaMenuLogout.containsMouse ? Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.12) : "transparent"
 
                         RowLayout {
                             anchors.fill: parent

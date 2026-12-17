@@ -297,6 +297,31 @@ bool Database::applyMigrations() {
             return false;
         }
     }
+
+    if (currentVersion < 7) {
+        qDebug() << "[Database] Aplicando migración v7 (tracking de listas eliminadas e índices de sincronización)...";
+        m_db.transaction();
+
+        bool ok = executeSql(R"(
+            CREATE TABLE IF NOT EXISTS deleted_lists (
+                id          TEXT PRIMARY KEY,
+                remote_id   TEXT NOT NULL,
+                deleted_at  TEXT NOT NULL
+            );
+        )") && executeSql("CREATE INDEX IF NOT EXISTS idx_deleted_lists_remote_id ON deleted_lists(remote_id);")
+            && executeSql("CREATE INDEX IF NOT EXISTS idx_deleted_tasks_remote_id ON deleted_tasks(remote_id);")
+            && executeSql("CREATE INDEX IF NOT EXISTS idx_deleted_steps_remote_id ON deleted_steps(remote_id);");
+
+        if (ok) {
+            executeSql("INSERT INTO schema_version (version, applied_at) VALUES (7, datetime('now'))");
+            m_db.commit();
+            currentVersion = 7;
+        } else {
+            m_db.rollback();
+            qWarning() << "[Database] Falló la migración v7";
+            return false;
+        }
+    }
     
     // Asegurar que las listas especiales y la lista default-tasks siempre existan
     executeSql(R"(

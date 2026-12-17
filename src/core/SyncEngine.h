@@ -32,10 +32,9 @@ signals:
 private slots:
     void onRemoteSyncStarted();
     void onRemoteSyncFinished(bool success, const QString &message);
-    void onRemoteTasksChanged(const QString &listId);
-    void onRemoteTodayTasksChanged();
 
 private:
+    void finishSyncCycle(bool success, const QString &message);
     void performSync();
     void syncTasksForList(const QString &localListId, const QString &remoteListId, std::function<void()> onDone);
     void syncStepsForTask(const QString &remoteListId, const Task &locTask, std::shared_ptr<int> pendingOps, std::function<void()> checkDone, const QJsonArray &prefetchedRemoteSteps = QJsonArray(), bool hasPrefetchedSteps = false);
@@ -47,5 +46,6 @@ private:
     QTimer          *m_debounceTimer = nullptr;
 
     bool             m_isSyncing = false;
+    bool             m_pendingSync = false;
     QDateTime        m_lastSyncedAt;
 };

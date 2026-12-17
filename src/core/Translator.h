@@ -31,6 +31,7 @@ private slots:
     void onConfigFileChanged(const QString &path);
 
 private:
+    void applyLanguage(const QString &langCode, bool emitSignals);
     void loadTranslationsFromJson(const QString &langCode);
     QString detectSystemLanguage() const;
 
@@ -39,4 +40,5 @@ private:
     QString m_configPath;
     QString m_currentLanguage;
     QHash<QString, QString> m_translations;
+    QHash<QString, QPair<QString, QString>> m_plurals;
 };

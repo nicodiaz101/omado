@@ -11,6 +11,7 @@ set(TEST_TARGETS
     tst_DaemonService
     tst_AuthManager
     tst_GraphClient
+    tst_SyncEngine
     tst_TaskModel
     tst_TaskListModel
     tst_TaskInputParser
@@ -29,4 +30,5 @@ foreach(test_name ${TEST_TARGETS})
         omado_lib
     )
     add_test(NAME ${test_name} COMMAND ${test_name})
+    set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endforeach()

@@ -31,9 +31,9 @@ Translator::Translator(QQmlEngine *engine, QObject *parent)
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, &Translator::onConfigFileChanged);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, &Translator::onConfigFileChanged);
 
-    // Cargar idioma inicial
+    // Cargar idioma inicial (sin emitir señales desde el constructor — REGLA 12)
     QString initialLang = detectSystemLanguage();
-    loadLanguage(initialLang);
+    applyLanguage(initialLang, false);
 }
 
 Translator::~Translator() = default;
@@ -66,15 +66,17 @@ QString Translator::detectSystemLanguage() const {
         if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
             QString content = QString::fromUtf8(file.readAll()).trimmed();
             if (!content.isEmpty()) {
+                content.replace(QLatin1Char('_'), QLatin1Char('-'));
                 return content;
             }
         }
     }
 
-    // Fallback: locale del sistema
-    QString sysLocale = QLocale::system().name(); // ej: "es_AR", "en_US"
-    if (sysLocale.startsWith(QLatin1String("es"), Qt::CaseInsensitive)) {
-        return QStringLiteral("es");
+    // Fallback: locale del sistema normalizado (ej: "pt_BR" -> "pt-BR", "fr_FR" -> "fr-FR")
+    QString sysLocale = QLocale::system().name().trimmed();
+    if (!sysLocale.isEmpty() && sysLocale != QLatin1String("C") && sysLocale != QLatin1String("POSIX")) {
+        sysLocale.replace(QLatin1Char('_'), QLatin1Char('-'));
+        return sysLocale;
     }
     return QStringLiteral("en");
 }
@@ -93,25 +95,46 @@ void Translator::onConfigFileChanged(const QString &path) {
 }
 
 void Translator::loadLanguage(const QString &langCode) {
-    m_currentLanguage = langCode;
-    m_translations.clear();
+    applyLanguage(langCode, true);
+}
 
-    loadTranslationsFromJson(langCode);
+void Translator::applyLanguage(const QString &langCode, bool emitSignals) {
+    QString normalized = langCode.trimmed();
+    normalized.replace(QLatin1Char('_'), QLatin1Char('-'));
+    if (normalized.isEmpty()) {
+        normalized = QStringLiteral("en");
+    }
+
+    m_currentLanguage = normalized;
+    m_translations.clear();
+    m_plurals.clear();
+
+    loadTranslationsFromJson(normalized);
+
+    QLocale::setDefault(QLocale(QString(normalized).replace(QLatin1Char('-'), QLatin1Char('_'))));
 
     if (m_engine) {
         m_engine->retranslate();
     }
-    emit languageChanged(langCode);
+    if (emitSignals) {
+        emit languageChanged(m_currentLanguage);
+    }
 }
 
 void Translator::loadTranslationsFromJson(const QString &langCode) {
-    // Intentar código exacto (ej: "es-AR" o "es"), luego fallback a idioma base (ej: "es"), luego "en"
+    // Normalizar y construir cadena de fallback: exacto (ej. "pt-BR"), base ("pt"), luego "en"
+    QString normalized = langCode.trimmed();
+    normalized.replace(QLatin1Char('_'), QLatin1Char('-'));
+
     QStringList candidates;
-    candidates.append(langCode);
-    if (langCode.contains(QLatin1Char('-'))) {
-        candidates.append(langCode.split(QLatin1Char('-')).first());
-    } else if (langCode.contains(QLatin1Char('_'))) {
-        candidates.append(langCode.split(QLatin1Char('_')).first());
+    if (!normalized.isEmpty()) {
+        candidates.append(normalized);
+        if (normalized.contains(QLatin1Char('-'))) {
+            QString base = normalized.split(QLatin1Char('-')).first();
+            if (!base.isEmpty() && !candidates.contains(base)) {
+                candidates.append(base);
+            }
+        }
     }
     if (!candidates.contains(QStringLiteral("en"))) {
         candidates.append(QStringLiteral("en"));
@@ -131,7 +154,12 @@ void Translator::loadTranslationsFromJson(const QString &langCode) {
                 if (doc.isObject()) {
                     QJsonObject obj = doc.object();
                     for (auto it = obj.begin(); it != obj.end(); ++it) {
-                        if (!m_translations.contains(it.key())) {
+                        if (it.value().isObject()) {
+                            if (!m_plurals.contains(it.key())) {
+                                QJsonObject pObj = it.value().toObject();
+                                m_plurals.insert(it.key(), {pObj.value(QStringLiteral("one")).toString(), pObj.value(QStringLiteral("other")).toString()});
+                            }
+                        } else if (!m_translations.contains(it.key())) {
                             m_translations.insert(it.key(), it.value().toString());
                         }
                     }
@@ -146,9 +174,12 @@ QString Translator::translate(const char *context, const char *sourceText,
                              const char *disambiguation, int n) const {
     Q_UNUSED(context);
     Q_UNUSED(disambiguation);
-    Q_UNUSED(n);
 
     QString key = QString::fromUtf8(sourceText);
+    if (n >= 0 && m_plurals.contains(key)) {
+        const auto &pair = m_plurals.value(key);
+        return (n == 1 && !pair.first.isEmpty()) ? pair.first : pair.second;
+    }
     if (m_translations.contains(key)) {
         return m_translations.value(key);
     }
@@ -157,5 +188,5 @@ QString Translator::translate(const char *context, const char *sourceText,
 }
 
 bool Translator::isEmpty() const {
-    return m_translations.isEmpty();
+    return m_translations.isEmpty() && m_plurals.isEmpty();
 }

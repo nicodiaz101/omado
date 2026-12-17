@@ -2,6 +2,7 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlError>
+#include <QStandardPaths>
 #include "core/Database.h"
 
 class tst_Database : public QObject {
@@ -9,6 +10,7 @@ class tst_Database : public QObject {
 
 private slots:
     void initTestCase() {
+        QStandardPaths::setTestModeEnabled(true);
         // Inicializar Database
         Database db;
         QVERIFY(db.initialize());
@@ -22,6 +24,9 @@ private slots:
         QVERIFY(tables.contains("task_lists"));
         QVERIFY(tables.contains("tasks"));
         QVERIFY(tables.contains("task_steps"));
+        QVERIFY(tables.contains("deleted_tasks"));
+        QVERIFY(tables.contains("deleted_steps"));
+        QVERIFY(tables.contains("deleted_lists"));
         QVERIFY(tables.contains("schema_version"));
     }
 
@@ -30,7 +35,7 @@ private slots:
         QSqlQuery q("SELECT MAX(version) FROM schema_version", db);
         QVERIFY(q.next());
         int version = q.value(0).toInt();
-        QVERIFY(version >= 2);
+        QVERIFY(version >= 7);
     }
 
     void testSpecialListsSeed() {

@@ -20,7 +20,7 @@ public:
     void fetchLists(std::function<void(bool success, const QJsonArray &lists, const QString &error)> callback);
     void createList(const QString &displayName, std::function<void(bool success, const QJsonObject &listObj, const QString &error)> callback);
     void updateList(const QString &remoteListId, const QString &displayName, std::function<void(bool success, const QString &error)> callback);
-    void deleteList(const QString &remoteListId, std::function<void(bool success, const QString &error)> callback);
+    void deleteList(const QString &remoteListId, std::function<void(bool success, int statusCode, const QString &error)> callback);
 
     // Tareas
     void fetchTasks(const QString &remoteListId, std::function<void(bool success, const QJsonArray &tasks, const QString &error)> callback);
@@ -33,6 +33,8 @@ public:
     void createStep(const QString &remoteListId, const QString &remoteTaskId, const TaskStep &step, std::function<void(bool success, const QJsonObject &stepObj, const QString &error)> callback);
     void updateStep(const QString &remoteListId, const QString &remoteTaskId, const QString &remoteStepId, const TaskStep &step, std::function<void(bool success, const QString &error)> callback);
     void deleteStep(const QString &remoteListId, const QString &remoteTaskId, const QString &remoteStepId, std::function<void(bool success, int statusCode, const QString &error)> callback);
+
+    void setBaseUrlForTesting(const QString &baseUrl);
 
     static QJsonObject taskToJson(const Task &task);
 
@@ -47,6 +49,7 @@ private:
 
     AuthManager            *m_auth = nullptr;
     QNetworkAccessManager  *m_nam = nullptr;
+    QString                 m_baseUrl;
 
     static constexpr const char *kBaseUrl = "https://graph.microsoft.com/v1.0/me/todo";
 };

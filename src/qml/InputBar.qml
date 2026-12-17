@@ -27,7 +27,7 @@ Rectangle {
         interval: 100
         repeat: false
         onTriggered: {
-            if (root.draftDueDate === "" && root.draftReminderAt === "" && taskInput.text.trim().length > 0) {
+            if (taskInput.text.trim().length > 0) {
                 root.parsedDraft = TaskModel.parseInput(taskInput.text)
             } else {
                 root.parsedDraft = null
@@ -216,6 +216,7 @@ Rectangle {
                         if (root.draftRecurrence === "workdays") return qsTr("Weekdays")
                         if (root.draftRecurrence === "weekly") return qsTr("Weekly")
                         if (root.draftRecurrence === "monthly") return qsTr("Monthly")
+                        if (root.draftRecurrence === "yearly") return qsTr("Yearly")
                         return ""
                     }
                     color: Theme.accent

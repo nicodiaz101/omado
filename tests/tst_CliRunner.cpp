@@ -53,6 +53,18 @@ private slots:
         int resResched = CliRunner::run(reschedArgs, m_repo);
         QCOMPARE(resResched, 0);
 
+        // 6. omado add --my-day
+        QStringList addMyDayArgs = {"add", "Tarea con alias my-day", "--my-day"};
+        QCOMPARE(CliRunner::run(addMyDayArgs, m_repo), 0);
+
+        // 7. omado list --overdue --json
+        QStringList overdueArgs = {"list", "--overdue", "--json"};
+        QCOMPARE(CliRunner::run(overdueArgs, m_repo), 0);
+
+        // 8. omado sync
+        QStringList syncArgs = {"sync"};
+        QCOMPARE(CliRunner::run(syncArgs, m_repo), 0);
+
         // Limpieza
         m_repo->deleteTask(taskId).result();
     }

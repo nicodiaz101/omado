@@ -142,7 +142,7 @@ Popup {
             Layout.fillWidth: true
             Layout.preferredHeight: 32
             radius: 6
-            color: mouseAreaDelete.containsMouse ? Qt.rgba(1.0, 0.33, 0.33, 0.12) : "transparent"
+            color: mouseAreaDelete.containsMouse ? Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.12) : "transparent"
 
             RowLayout {
                 anchors.fill: parent
@@ -153,13 +153,13 @@ Popup {
                 AppIcon {
                     name: "trash"
                     size: 13
-                    color: "#ff5555"
+                    color: Theme.error
                 }
 
                 Text {
                     Layout.fillWidth: true
                     text: qsTr("Delete list")
-                    color: "#ff5555"
+                    color: Theme.error
                     font.family: "iA Writer Mono"
                     font.pixelSize: 12
                     elide: Text.ElideRight
@@ -174,6 +174,9 @@ Popup {
                 onClicked: {
                     var lid = root.targetListId
                     root.close()
+                    if (TaskModel.currentListId === lid) {
+                        TaskModel.currentListId = "special-myday"
+                    }
                     TaskListModel.deleteList(lid)
                 }
             }

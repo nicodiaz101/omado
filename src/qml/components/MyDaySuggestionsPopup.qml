@@ -60,6 +60,34 @@ Popup {
                 font.pixelSize: 11
                 font.bold: true
             }
+
+            Rectangle {
+                visible: TaskModel.overdueCount > 1
+                height: 22
+                width: reschedAllText.implicitWidth + 12
+                radius: 11
+                color: reschedAllArea.containsMouse
+                       ? Theme.accent
+                       : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.15)
+
+                Text {
+                    id: reschedAllText
+                    anchors.centerIn: parent
+                    text: qsTr("Reschedule All")
+                    color: reschedAllArea.containsMouse ? Theme.background : Theme.accent
+                    font.family: "iA Writer Mono"
+                    font.pixelSize: 10
+                    font.bold: true
+                }
+
+                MouseArea {
+                    id: reschedAllArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: TaskModel.rescheduleAllOverdueForMyDay()
+                }
+            }
         }
 
         Rectangle {

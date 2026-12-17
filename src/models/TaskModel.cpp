@@ -13,9 +13,38 @@
 #include <QGuiApplication>
 #include <QDir>
 #include <QFile>
+#include <QLocalSocket>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTextStream>
 #include <algorithm>
+#include <memory>
+
+namespace {
+bool isValidHyprlandShortcut(const QString &shortcut) {
+    static const QRegularExpression kValidRe(QStringLiteral("^[A-Za-z0-9_]+(?:\\s*\\+\\s*[A-Za-z0-9_]+)*$"));
+    return !shortcut.isEmpty() && shortcut.length() <= 64 && kValidRe.match(shortcut).hasMatch();
+}
+
+void sendHyprlandReloadIpc() {
+    QString sig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    if (sig.isEmpty()) return;
+
+    QString runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    QString socketPath = !runtimeDir.isEmpty()
+        ? QStringLiteral("%1/hypr/%2/.socket.sock").arg(runtimeDir, sig)
+        : QStringLiteral("/tmp/hypr/%1/.socket.sock").arg(sig);
+
+    QLocalSocket sock;
+    sock.connectToServer(socketPath);
+    if (sock.waitForConnected(150)) {
+        sock.write(QByteArrayLiteral("reload"));
+        sock.flush();
+        sock.waitForBytesWritten(150);
+        sock.disconnectFromServer();
+    }
+}
+} // namespace
 
 static QDateTime parseDateTimeLocal(const QString &str) {
     if (str.trimmed().isEmpty()) return QDateTime();
@@ -321,6 +350,11 @@ void TaskModel::loadOverdueSuggestions() {
     m_overdueWatcher.setFuture(m_repo->fetchOverdueTasks());
 }
 
+void TaskModel::refreshCachedLists() {
+    if (!m_repo) return;
+    m_listsWatcher.setFuture(m_repo->fetchLists());
+}
+
 QVariantList TaskModel::overdueSuggestions() const {
     QVariantList list;
     for (const Task &t : m_overdueTasks) {
@@ -350,18 +384,47 @@ void TaskModel::rescheduleForMyDay(const QString &taskId) {
 
     auto future = m_repo->rescheduleTaskForMyDay(taskId);
     auto *watcher = new QFutureWatcher<bool>(this);
-    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, taskId]() {
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher]() {
         bool ok = watcher->result();
         watcher->deleteLater();
         if (ok) {
-            // Recargar tareas para reflejar el cambio en My Day y sugerencias
             loadTasks();
+            notifyDBusChange(QString(), true);
             if (m_sync) {
-                m_sync->syncNow();
+                m_sync->scheduleSync(500);
             }
         }
     });
     watcher->setFuture(future);
+}
+
+void TaskModel::rescheduleAllOverdueForMyDay() {
+    if (!m_repo || m_overdueTasks.isEmpty()) return;
+
+    QStringList ids;
+    ids.reserve(m_overdueTasks.size());
+    for (const Task &t : m_overdueTasks) {
+        if (!t.id.isEmpty()) ids.append(t.id);
+    }
+    if (ids.isEmpty()) return;
+
+    auto remaining = std::make_shared<int>(ids.size());
+    for (const QString &id : ids) {
+        auto future = m_repo->rescheduleTaskForMyDay(id);
+        auto *watcher = new QFutureWatcher<bool>(this);
+        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, remaining]() {
+            watcher->deleteLater();
+            (*remaining)--;
+            if (*remaining <= 0) {
+                loadTasks();
+                notifyDBusChange(QString(), true);
+                if (m_sync) {
+                    m_sync->scheduleSync(500);
+                }
+            }
+        });
+        watcher->setFuture(future);
+    }
 }
 
 void TaskModel::notifyRowChanged(int row) {
@@ -404,10 +467,12 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
     QString finalImportance = QStringLiteral("normal");
     QString targetListId;
 
-    // Solo parsear lenguaje natural si no se pasaron dueDate o reminderAt explícitamente
-    if (finalDueDate.isEmpty() && finalReminderAt.isEmpty()) {
-        auto parsed = TaskInputParser::parse(finalTitle);
-        if (parsed.hasDueDate || parsed.hasReminder || parsed.hasImportance || parsed.hasRecurrence || parsed.hasTargetList) {
+    // Parsear tokens de lenguaje natural (!, #Lista, recurrencia, y fecha/hora si no se pasaron explícitamente)
+    bool hasManualDate = !finalDueDate.isEmpty();
+    bool hasManualReminder = !finalReminderAt.isEmpty();
+    auto parsed = TaskInputParser::parse(finalTitle);
+    if (parsed.hasDueDate || parsed.hasReminder || parsed.hasImportance || parsed.hasRecurrence || parsed.hasTargetList) {
+        if (!hasManualDate && !hasManualReminder) {
             finalTitle = parsed.cleanTitle;
             if (parsed.hasDueDate) {
                 finalDueDate = parsed.dueDate.toString(Qt::ISODate);
@@ -415,24 +480,41 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
             if (parsed.hasReminder) {
                 finalReminderAt = parsed.reminderAt.toString("yyyy-MM-dd HH:mm");
             }
-            if (finalRecurrence == QLatin1String("none") && parsed.hasRecurrence) {
-                finalRecurrence = parsed.recurrence;
-            }
+        } else if (parsed.hasImportance || parsed.hasTargetList || (finalRecurrence == QLatin1String("none") && parsed.hasRecurrence)) {
+            // Limpiar solo los tokens no temporales cuando hay fecha/hora manual
+            QString stripped = finalTitle;
             if (parsed.hasImportance) {
-                finalImportance = parsed.importance;
+                static const QRegularExpression rxImp(QStringLiteral(R"((?:^|\s)!{1,2}(?=\s|$))"));
+                stripped.replace(rxImp, QStringLiteral(" "));
             }
-            if (parsed.hasTargetList && !parsed.targetListName.isEmpty()) {
-                if (m_cachedLists.isEmpty() && m_repo && !m_listsWatcher.isRunning()) {
-                    m_listsWatcher.setFuture(m_repo->fetchLists());
-                }
-                for (const auto &l : m_cachedLists) {
-                    QString emoji, name;
-                    TaskListModel::parseDisplayName(l.displayName, emoji, name);
-                    if (name.compare(parsed.targetListName, Qt::CaseInsensitive) == 0 ||
-                        l.displayName.compare(parsed.targetListName, Qt::CaseInsensitive) == 0) {
-                        targetListId = l.id;
-                        break;
-                    }
+            if (parsed.hasTargetList) {
+                static const QRegularExpression rxList(QStringLiteral(R"delim((?:^|\s)#(?:"[^"]+"|[^\s#]+)(?=\s|$))delim"));
+                stripped.replace(rxList, QStringLiteral(" "));
+            }
+            stripped = stripped.simplified();
+            if (!stripped.isEmpty()) {
+                finalTitle = stripped;
+            }
+        }
+
+        if (finalRecurrence == QLatin1String("none") && parsed.hasRecurrence) {
+            finalRecurrence = parsed.recurrence;
+        }
+        if (parsed.hasImportance) {
+            finalImportance = parsed.importance;
+        }
+        if (parsed.hasTargetList && !parsed.targetListName.isEmpty()) {
+            if (m_cachedLists.isEmpty() && m_repo && !m_listsWatcher.isRunning()) {
+                m_listsWatcher.setFuture(m_repo->fetchLists());
+            }
+            for (const auto &l : m_cachedLists) {
+                if (l.isSpecial) continue;
+                QString emoji, name;
+                TaskListModel::parseDisplayName(l.displayName, emoji, name);
+                if (name.compare(parsed.targetListName, Qt::CaseInsensitive) == 0 ||
+                    l.displayName.compare(parsed.targetListName, Qt::CaseInsensitive) == 0) {
+                    targetListId = l.id;
+                    break;
                 }
             }
         }
@@ -456,6 +538,9 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
 
     if (!targetListId.isEmpty()) {
         t.listId = targetListId;
+        if (m_currentListId == QLatin1String("special-myday")) {
+            t.isMyDay = true;
+        }
     } else if (m_currentListId == "special-myday") {
         t.listId = "default-tasks";
         t.isMyDay = true;
@@ -479,40 +564,49 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
             t.steps.append(s);
         }
     }
-    
-    if (m_sortByDueDate) {
-        QString selId;
-        int actIdx = actualIndex(m_selectedIndex);
-        if (actIdx >= 0 && actIdx < m_tasks.count()) {
-            selId = m_tasks[actIdx].id;
-        }
-        beginResetModel();
-        m_tasks.insert(0, t);
-        rebuildVisibleIndices();
-        if (!selId.isEmpty()) {
-            m_selectedIndex = -1;
-            for (int i = 0; i < m_visibleIndices.count(); ++i) {
-                if (m_tasks[m_visibleIndices[i]].id == selId) {
-                    m_selectedIndex = i;
-                    break;
+
+    const QDate today = QDate::currentDate();
+    const bool belongsToCurrentView =
+        (m_currentListId == t.listId) ||
+        (m_currentListId == QLatin1String("special-tasks") && t.listId == QLatin1String("default-tasks")) ||
+        (m_currentListId == QLatin1String("special-myday") && (t.isMyDay || t.dueDate == today || (t.reminderAt.isValid() && t.reminderAt.date() == today))) ||
+        (m_currentListId == QLatin1String("special-schedule") && t.dueDate.isValid());
+
+    if (belongsToCurrentView) {
+        if (m_sortByDueDate) {
+            QString selId;
+            int actIdx = actualIndex(m_selectedIndex);
+            if (actIdx >= 0 && actIdx < m_tasks.count()) {
+                selId = m_tasks[actIdx].id;
+            }
+            beginResetModel();
+            m_tasks.insert(0, t);
+            rebuildVisibleIndices();
+            if (!selId.isEmpty()) {
+                m_selectedIndex = -1;
+                for (int i = 0; i < m_visibleIndices.count(); ++i) {
+                    if (m_tasks[m_visibleIndices[i]].id == selId) {
+                        m_selectedIndex = i;
+                        break;
+                    }
                 }
             }
+            endResetModel();
+            emit countChanged();
+            emit selectedIndexChanged();
+            emit selectedTaskChanged();
+        } else {
+            beginInsertRows(QModelIndex(), 0, 0);
+            m_tasks.insert(0, t);
+            rebuildVisibleIndices();
+            if (m_selectedIndex >= 0) {
+                m_selectedIndex++;
+            }
+            endInsertRows();
+            emit countChanged();
+            emit selectedIndexChanged();
+            emit selectedTaskChanged();
         }
-        endResetModel();
-        emit countChanged();
-        emit selectedIndexChanged();
-        emit selectedTaskChanged();
-    } else {
-        beginInsertRows(QModelIndex(), 0, 0);
-        m_tasks.insert(0, t);
-        rebuildVisibleIndices();
-        if (m_selectedIndex >= 0) {
-            m_selectedIndex++;
-        }
-        endInsertRows();
-        emit countChanged();
-        emit selectedIndexChanged();
-        emit selectedTaskChanged();
     }
     
     m_repo->createTask(t);
@@ -582,12 +676,6 @@ void TaskModel::toggleTaskCompletion(int row) {
     m_repo->updateTask(m_tasks[actIdx]);
     notifyDBusChange(m_tasks[actIdx].listId, m_tasks[actIdx].isMyDay || m_tasks[actIdx].dueDate == QDate::currentDate());
 
-    if (m_graph && !m_tasks[actIdx].remoteId.isEmpty() && m_repo) {
-        QString remoteListId = m_repo->getListRemoteId(m_tasks[actIdx].listId);
-        if (!remoteListId.isEmpty()) {
-            m_graph->updateTask(remoteListId, m_tasks[actIdx], nullptr);
-        }
-    }
     if (m_sync) {
         m_sync->scheduleSync(800);
     }
@@ -624,12 +712,6 @@ void TaskModel::toggleTaskImportance(int row) {
     m_repo->updateTask(m_tasks[actIdx]);
     notifyDBusChange(m_tasks[actIdx].listId, m_tasks[actIdx].isMyDay || m_tasks[actIdx].dueDate == QDate::currentDate());
 
-    if (m_graph && !m_tasks[actIdx].remoteId.isEmpty() && m_repo) {
-        QString remoteListId = m_repo->getListRemoteId(m_tasks[actIdx].listId);
-        if (!remoteListId.isEmpty()) {
-            m_graph->updateTask(remoteListId, m_tasks[actIdx], nullptr);
-        }
-    }
     if (m_sync) {
         m_sync->scheduleSync(800);
     }
@@ -639,9 +721,32 @@ void TaskModel::toggleTaskMyDay(int row) {
     int actIdx = actualIndex(row);
     if (actIdx < 0 || actIdx >= m_tasks.count() || !m_repo) return;
     m_tasks[actIdx].isMyDay = !m_tasks[actIdx].isMyDay;
-    notifyRowChanged(row);
-    m_repo->updateTask(m_tasks[actIdx]);
-    notifyDBusChange(m_tasks[actIdx].listId, true);
+    Task updatedTask = m_tasks[actIdx];
+
+    const QDate today = QDate::currentDate();
+    bool stillBelongsInMyDay = updatedTask.isMyDay ||
+                               updatedTask.dueDate == today ||
+                               (updatedTask.reminderAt.isValid() && updatedTask.reminderAt.date() == today);
+
+    if (m_currentListId == QLatin1String("special-myday") && !stillBelongsInMyDay) {
+        beginRemoveRows(QModelIndex(), row, row);
+        m_tasks.removeAt(actIdx);
+        rebuildVisibleIndices();
+        if (m_selectedIndex == row) {
+            m_selectedIndex = -1;
+        } else if (m_selectedIndex > row) {
+            m_selectedIndex--;
+        }
+        endRemoveRows();
+        emit selectedIndexChanged();
+        emit selectedTaskChanged();
+        emit countChanged();
+    } else {
+        notifyRowChanged(row);
+    }
+
+    m_repo->updateTask(updatedTask);
+    notifyDBusChange(updatedTask.listId, true);
     if (m_sync) {
         m_sync->scheduleSync(800);
     }
@@ -650,39 +755,98 @@ void TaskModel::toggleTaskMyDay(int row) {
 void TaskModel::updateTaskTitle(int row, const QString &title) {
     int actIdx = actualIndex(row);
     if (actIdx < 0 || actIdx >= m_tasks.count() || !m_repo || title.trimmed().isEmpty()) return;
-    m_tasks[actIdx].title = title.trimmed();
+    QString trimmed = title.trimmed();
+    if (m_tasks[actIdx].title == trimmed) return;
+    m_tasks[actIdx].title = trimmed;
     notifyRowChanged(row);
     m_repo->updateTask(m_tasks[actIdx]);
     notifyDBusChange(m_tasks[actIdx].listId, m_tasks[actIdx].isMyDay || m_tasks[actIdx].dueDate == QDate::currentDate());
 
-    if (m_graph && !m_tasks[actIdx].remoteId.isEmpty() && m_repo) {
-        QString remoteListId = m_repo->getListRemoteId(m_tasks[actIdx].listId);
-        if (!remoteListId.isEmpty()) {
-            m_graph->updateTask(remoteListId, m_tasks[actIdx], nullptr);
-        }
-    }
     if (m_sync) {
         m_sync->scheduleSync(800);
     }
 }
 
+void TaskModel::updateTaskTitleById(const QString &taskId, const QString &title) {
+    if (!m_repo || taskId.isEmpty() || title.trimmed().isEmpty()) return;
+    QString trimmed = title.trimmed();
+
+    for (int i = 0; i < m_tasks.count(); ++i) {
+        if (m_tasks[i].id == taskId) {
+            if (m_tasks[i].title == trimmed) return;
+            m_tasks[i].title = trimmed;
+            int visRow = m_visibleIndices.indexOf(i);
+            if (visRow >= 0) {
+                notifyRowChanged(visRow);
+            }
+            m_repo->updateTask(m_tasks[i]);
+            notifyDBusChange(m_tasks[i].listId, m_tasks[i].isMyDay || m_tasks[i].dueDate == QDate::currentDate());
+            if (m_sync) m_sync->scheduleSync(800);
+            return;
+        }
+    }
+
+    // Fallback si la tarea ya no está en la vista actual (ej. el usuario cambió de lista mientras editaba)
+    auto future = m_repo->fetchTaskById(taskId);
+    auto *watcher = new QFutureWatcher<Task>(this);
+    connect(watcher, &QFutureWatcher<Task>::finished, this, [this, watcher, trimmed]() {
+        Task t = watcher->result();
+        watcher->deleteLater();
+        if (!t.id.isEmpty() && t.title != trimmed) {
+            t.title = trimmed;
+            m_repo->updateTask(t);
+            notifyDBusChange(t.listId, t.isMyDay || t.dueDate == QDate::currentDate());
+            if (m_sync) m_sync->scheduleSync(800);
+        }
+    });
+    watcher->setFuture(future);
+}
+
 void TaskModel::updateTaskBody(int row, const QString &body) {
     int actIdx = actualIndex(row);
     if (actIdx < 0 || actIdx >= m_tasks.count() || !m_repo) return;
+    if (m_tasks[actIdx].body == body) return;
     m_tasks[actIdx].body = body;
     notifyRowChanged(row);
     m_repo->updateTask(m_tasks[actIdx]);
     notifyDBusChange(m_tasks[actIdx].listId, m_tasks[actIdx].isMyDay || m_tasks[actIdx].dueDate == QDate::currentDate());
 
-    if (m_graph && !m_tasks[actIdx].remoteId.isEmpty() && m_repo) {
-        QString remoteListId = m_repo->getListRemoteId(m_tasks[actIdx].listId);
-        if (!remoteListId.isEmpty()) {
-            m_graph->updateTask(remoteListId, m_tasks[actIdx], nullptr);
-        }
-    }
     if (m_sync) {
         m_sync->scheduleSync(800);
     }
+}
+
+void TaskModel::updateTaskBodyById(const QString &taskId, const QString &body) {
+    if (!m_repo || taskId.isEmpty()) return;
+
+    for (int i = 0; i < m_tasks.count(); ++i) {
+        if (m_tasks[i].id == taskId) {
+            if (m_tasks[i].body == body) return;
+            m_tasks[i].body = body;
+            int visRow = m_visibleIndices.indexOf(i);
+            if (visRow >= 0) {
+                notifyRowChanged(visRow);
+            }
+            m_repo->updateTask(m_tasks[i]);
+            notifyDBusChange(m_tasks[i].listId, m_tasks[i].isMyDay || m_tasks[i].dueDate == QDate::currentDate());
+            if (m_sync) m_sync->scheduleSync(800);
+            return;
+        }
+    }
+
+    auto future = m_repo->fetchTaskById(taskId);
+    auto *watcher = new QFutureWatcher<Task>(this);
+    connect(watcher, &QFutureWatcher<Task>::finished, this, [this, watcher, body]() {
+        Task t = watcher->result();
+        watcher->deleteLater();
+        if (!t.id.isEmpty() && t.body != body) {
+            t.body = body;
+            m_repo->updateTask(t);
+            notifyDBusChange(t.listId, t.isMyDay || t.dueDate == QDate::currentDate());
+            if (m_sync) m_sync->scheduleSync(800);
+        }
+    });
+    watcher->setFuture(future);
 }
 
 void TaskModel::updateTaskDueDate(int row, const QString &dueDate) {
@@ -720,12 +884,6 @@ void TaskModel::updateTaskDueDate(int row, const QString &dueDate) {
     m_repo->updateTask(m_tasks[actIdx]);
     notifyDBusChange(m_tasks[actIdx].listId, m_tasks[actIdx].isMyDay || m_tasks[actIdx].dueDate == QDate::currentDate());
 
-    if (m_graph && !m_tasks[actIdx].remoteId.isEmpty() && m_repo) {
-        QString remoteListId = m_repo->getListRemoteId(m_tasks[actIdx].listId);
-        if (!remoteListId.isEmpty()) {
-            m_graph->updateTask(remoteListId, m_tasks[actIdx], nullptr);
-        }
-    }
     if (m_sync) {
         m_sync->scheduleSync(800);
     }
@@ -767,12 +925,21 @@ void TaskModel::updateTaskReminder(int row, const QString &reminderAt) {
     m_repo->updateTask(m_tasks[actIdx]);
     notifyDBusChange(m_tasks[actIdx].listId, m_tasks[actIdx].isMyDay || m_tasks[actIdx].dueDate == QDate::currentDate());
 
-    if (m_graph && !m_tasks[actIdx].remoteId.isEmpty() && m_repo) {
-        QString remoteListId = m_repo->getListRemoteId(m_tasks[actIdx].listId);
-        if (!remoteListId.isEmpty()) {
-            m_graph->updateTask(remoteListId, m_tasks[actIdx], nullptr);
-        }
+    if (m_sync) {
+        m_sync->scheduleSync(800);
     }
+}
+
+void TaskModel::updateTaskRecurrence(int row, const QString &recurrence) {
+    int actIdx = actualIndex(row);
+    if (actIdx < 0 || actIdx >= m_tasks.count() || !m_repo) return;
+    QString cleanRec = recurrence.trimmed().isEmpty() ? QStringLiteral("none") : recurrence.trimmed();
+    if (m_tasks[actIdx].recurrence == cleanRec) return;
+    m_tasks[actIdx].recurrence = cleanRec;
+    notifyRowChanged(row);
+    m_repo->updateTask(m_tasks[actIdx]);
+    notifyDBusChange(m_tasks[actIdx].listId, m_tasks[actIdx].isMyDay || m_tasks[actIdx].dueDate == QDate::currentDate());
+
     if (m_sync) {
         m_sync->scheduleSync(800);
     }
@@ -783,7 +950,6 @@ void TaskModel::deleteTask(int row) {
     if (actIdx < 0 || actIdx >= m_tasks.count() || !m_repo) return;
     
     QString taskId = m_tasks[actIdx].id;
-    QString remoteId = m_tasks[actIdx].remoteId;
     QString listId = m_tasks[actIdx].listId;
 
     beginRemoveRows(QModelIndex(), row, row);
@@ -803,12 +969,6 @@ void TaskModel::deleteTask(int row) {
     m_repo->deleteTask(taskId);
     notifyDBusChange(listId, true);
 
-    if (m_graph && !remoteId.isEmpty() && m_repo) {
-        QString remoteListId = m_repo->getListRemoteId(listId);
-        if (!remoteListId.isEmpty()) {
-            m_graph->deleteTask(remoteListId, remoteId, nullptr);
-        }
-    }
     if (m_sync) {
         m_sync->scheduleSync(800);
     }
@@ -885,12 +1045,9 @@ void TaskModel::notifyDBusChange(const QString &listId, bool isToday) {
 }
 
 void TaskModel::launchOmarchyAgent(const QString &prompt) {
-    QString safePrompt = prompt.trimmed();
-    QString shortcut = safePrompt.isEmpty() ? QStringLiteral("SUPER + ALT + T") : safePrompt;
-
-    if (!shortcut.contains(QLatin1Char('\n')) && (safePrompt.isEmpty() || !safePrompt.contains(QStringLiteral("bindings.lua")))) {
-        safePrompt = QStringLiteral("Configure a global keybinding for OmaDo Quick Add in ~/.config/hypr/bindings.lua. Use o.bind(\"%1\", \"OmaDo Quick Add\", { launch = \"omado quick add\" }). Then run `hyprctl reload` and verify with `hyprctl configerrors`.").arg(shortcut);
-    }
+    QString raw = prompt.trimmed();
+    QString shortcut = isValidHyprlandShortcut(raw) ? raw : QStringLiteral("SUPER + ALT + T");
+    QString safePrompt = QStringLiteral("Configure a global keybinding for OmaDo Quick Add in ~/.config/hypr/bindings.lua. Use o.bind(\"%1\", \"OmaDo Quick Add\", { launch = \"omado quick add\" }). Then run `hyprctl reload` and verify with `hyprctl configerrors`.").arg(shortcut);
     QProcess::startDetached(QStringLiteral("omarchy"), {QStringLiteral("agent"), QStringLiteral("prompt"), safePrompt});
 }
 
@@ -898,6 +1055,10 @@ bool TaskModel::configureHyprlandShortcut(const QString &shortcut) {
     QString combo = shortcut.trimmed();
     if (combo.isEmpty()) {
         combo = QStringLiteral("SUPER + ALT + T");
+    }
+    if (!isValidHyprlandShortcut(combo)) {
+        qWarning() << "[TaskModel] Atajo de Hyprland rechazado por seguridad:" << combo;
+        return false;
     }
     QString configPath = QDir::homePath() + QStringLiteral("/.config/hypr/bindings.lua");
     QFile file(configPath);
@@ -926,7 +1087,7 @@ bool TaskModel::configureHyprlandShortcut(const QString &shortcut) {
     file.close();
 
     if (qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE")) {
-        QProcess::execute(QStringLiteral("hyprctl"), {QStringLiteral("reload")});
+        sendHyprlandReloadIpc();
     }
     return true;
 }

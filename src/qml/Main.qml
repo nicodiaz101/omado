@@ -26,6 +26,22 @@ ApplicationWindow {
         id: quickAddGuideDialog
     }
 
+    MsToDoDeprecationDialog {
+        id: msDeprecationStartupDialog
+        mode: "startup"
+    }
+
+    MsToDoDeprecationDialog {
+        id: msLoginDialog
+        mode: "login"
+    }
+
+    Component.onCompleted: {
+        if (AuthManager.shouldShowMsToDoDeprecationNotice) {
+            msDeprecationStartupDialog.open()
+        }
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Theme.background
@@ -38,6 +54,8 @@ ApplicationWindow {
             SidePanel {
                 Layout.fillHeight: true
                 Layout.preferredWidth: 240
+                onRequestMsLogin: msLoginDialog.open()
+                onRequestDeprecationInfo: msDeprecationStartupDialog.open()
             }
 
             Rectangle {
@@ -56,6 +74,16 @@ ApplicationWindow {
         }
     }
 
+    function isTextEntryFocused() {
+        if (helpOverlay.visible || quickAddGuideDialog.visible ||
+            msDeprecationStartupDialog.visible || msLoginDialog.visible) {
+            return true
+        }
+        if (!window.activeFocusItem) return false
+        return (window.activeFocusItem.cursorPosition !== undefined) ||
+               (window.activeFocusItem.echoMode !== undefined)
+    }
+
     // Keyboard Shortcuts for full productivity
     Shortcut {
         sequence: "Ctrl+R"
@@ -67,28 +95,44 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+Q"
+        onActivated: Qt.quit()
+    }
+
+    Shortcut {
         sequence: "N"
+        enabled: !window.isTextEntryFocused()
         onActivated: taskView.inputBar.focusInput()
     }
 
     Shortcut {
         sequence: "Escape"
         onActivated: {
+            if (helpOverlay.visible) {
+                helpOverlay.close()
+                return
+            }
+            if (quickAddGuideDialog.visible) {
+                quickAddGuideDialog.close()
+                return
+            }
+            if (msLoginDialog.visible) {
+                msLoginDialog.close()
+                return
+            }
+            if (msDeprecationStartupDialog.visible) {
+                msDeprecationStartupDialog.close()
+                return
+            }
             if (TaskModel.selectedIndex >= 0) {
                 TaskModel.selectedIndex = -1
             }
         }
     }
 
-    function isTextEntryFocused() {
-        if (!root.activeFocusItem) return false;
-        return (root.activeFocusItem.cursorPosition !== undefined) ||
-               (root.activeFocusItem.echoMode !== undefined);
-    }
-
     Shortcut {
         sequence: "Delete"
-        enabled: !root.isTextEntryFocused()
+        enabled: !window.isTextEntryFocused()
         onActivated: {
             if (TaskModel.selectedIndex >= 0) {
                 TaskModel.deleteTask(TaskModel.selectedIndex)
@@ -98,7 +142,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Space"
-        enabled: !root.isTextEntryFocused()
+        enabled: !window.isTextEntryFocused()
         onActivated: {
             if (TaskModel.selectedIndex >= 0) {
                 TaskModel.toggleTaskCompletion(TaskModel.selectedIndex)
@@ -108,6 +152,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Down"
+        enabled: !window.isTextEntryFocused()
         onActivated: {
             if (TaskModel.count > 0) {
                 if (TaskModel.selectedIndex < TaskModel.count - 1) {
@@ -121,6 +166,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "J"
+        enabled: !window.isTextEntryFocused()
         onActivated: {
             if (TaskModel.count > 0) {
                 if (TaskModel.selectedIndex < TaskModel.count - 1) {
@@ -134,6 +180,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Up"
+        enabled: !window.isTextEntryFocused()
         onActivated: {
             if (TaskModel.count > 0) {
                 if (TaskModel.selectedIndex > 0) {
@@ -145,6 +192,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "K"
+        enabled: !window.isTextEntryFocused()
         onActivated: {
             if (TaskModel.count > 0) {
                 if (TaskModel.selectedIndex > 0) {
@@ -171,6 +219,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "?"
+        enabled: !window.isTextEntryFocused()
         onActivated: helpOverlay.open()
     }
 }

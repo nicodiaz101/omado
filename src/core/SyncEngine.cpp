@@ -23,10 +23,6 @@ SyncEngine::SyncEngine(AuthManager *auth, GraphClient *graph, LocalRepository *r
                     this, SLOT(onRemoteSyncStarted()));
         bus.connect("io.omarchy.OmaDo", "/io/omarchy/OmaDo", "io.omarchy.OmaDo", "SyncFinished",
                     this, SLOT(onRemoteSyncFinished(bool, QString)));
-        bus.connect("io.omarchy.OmaDo", "/io/omarchy/OmaDo", "io.omarchy.OmaDo", "TasksChanged",
-                    this, SLOT(onRemoteTasksChanged(QString)));
-        bus.connect("io.omarchy.OmaDo", "/io/omarchy/OmaDo", "io.omarchy.OmaDo", "TodayTasksChanged",
-                    this, SLOT(onRemoteTodayTasksChanged()));
     }
 
     if (m_auth) {
@@ -67,12 +63,21 @@ void SyncEngine::onRemoteSyncFinished(bool success, const QString &message) {
     emit syncFinished(success, message);
 }
 
-void SyncEngine::onRemoteTasksChanged(const QString &) {
-    // Las señales D-Bus son manejadas directamente por los modelos en main.cpp
-}
+void SyncEngine::finishSyncCycle(bool success, const QString &message) {
+    m_isSyncing = false;
+    if (success) {
+        m_lastSyncedAt = QDateTime::currentDateTime();
+        emit lastSyncedAtChanged();
+    }
+    emit syncStatusChanged();
+    emit syncFinished(success, message);
 
-void SyncEngine::onRemoteTodayTasksChanged() {
-    // Las señales D-Bus son manejadas directamente por los modelos en main.cpp
+    if (m_pendingSync && m_graph && m_auth && m_auth->isAuthenticated()) {
+        m_pendingSync = false;
+        scheduleSync(400);
+    } else {
+        m_pendingSync = false;
+    }
 }
 
 void SyncEngine::startPeriodicSync(int intervalMs) {
@@ -98,7 +103,12 @@ void SyncEngine::scheduleSync(int delayMs) {
 }
 
 void SyncEngine::syncNow() {
-    if (m_isSyncing) return;
+    if (m_isSyncing) {
+        if (m_graph) {
+            m_pendingSync = true;
+        }
+        return;
+    }
 
     if (!m_graph) {
         // Modo cliente: Solicitar al daemon vía D-Bus
@@ -153,116 +163,195 @@ void SyncEngine::syncNow() {
 void SyncEngine::performSync() {
     qDebug() << "[SyncEngine] Iniciando ciclo de sincronización...";
 
-    // 1. Obtener listas remotas de Microsoft Graph
-    m_graph->fetchLists([this](bool ok, const QJsonArray &remoteLists, const QString &err) {
-        if (!ok) {
-            qWarning() << "[SyncEngine] Error al obtener listas de Graph:" << err;
-            m_isSyncing = false;
-            emit syncStatusChanged();
-            emit syncFinished(false, err);
-            return;
-        }
+    QPointer<SyncEngine> guard(this);
 
-        // Obtener listas locales de SQLite
-        auto futureLists = m_repo->fetchLists();
-        auto *watcher = new QFutureWatcher<QList<TaskList>>(this);
-        connect(watcher, &QFutureWatcher<QList<TaskList>>::finished, this, [this, watcher, remoteLists]() {
-            QList<TaskList> localLists = watcher->result();
-            watcher->deleteLater();
+    // Paso A: Enviar primero eliminaciones locales de listas pendientes
+    auto deletedListsFuture = m_repo->fetchDeletedLists();
+    auto *delListsWatcher = new QFutureWatcher<QList<LocalRepository::DeletedListRecord>>(this);
+    connect(delListsWatcher, &QFutureWatcher<QList<LocalRepository::DeletedListRecord>>::finished, this, [guard, delListsWatcher]() {
+        QList<LocalRepository::DeletedListRecord> deletedLists = delListsWatcher->result();
+        delListsWatcher->deleteLater();
+        if (!guard) return;
 
-            // Mapear listas
-            QString defaultRemoteId;
-            QMap<QString, QString> localToRemoteMap; // localListId -> remoteListId
+        auto pendingDeletedRemoteIds = std::make_shared<QSet<QString>>();
+        auto pendingDelOps = std::make_shared<int>(1);
 
-            for (const auto &val : remoteLists) {
-                QJsonObject obj = val.toObject();
-                QString rId = obj.value("id").toString();
-                QString name = obj.value("displayName").toString();
-                QString wellKnown = obj.value("wellknownListName").toString();
+        auto proceedToFetchLists = [guard, pendingDeletedRemoteIds]() {
+            if (!guard) return;
 
-                if (wellKnown == "defaultList" || name == "Tasks") {
-                    defaultRemoteId = rId;
-                    m_repo->updateListRemoteId("default-tasks", rId);
-                    localToRemoteMap["default-tasks"] = rId;
-                } else {
-                    // Buscar si existe localmente por remoteId o crearla
-                    bool found = false;
-                    for (const auto &loc : localLists) {
-                        if (loc.remoteId == rId || loc.displayName == name) {
-                            localToRemoteMap[loc.id] = rId;
-                            if (loc.remoteId != rId) {
-                                m_repo->updateListRemoteId(loc.id, rId);
-                            }
-                            if (loc.remoteId == rId && loc.displayName != name) {
-                                if (loc.syncedAt.isNull()) {
-                                    // Cambios locales pendientes -> subir a Microsoft To Do
-                                    m_graph->updateList(rId, loc.displayName, [this, locId = loc.id](bool okUpdate, const QString &) {
-                                        if (okUpdate) {
-                                            m_repo->markListSynced(locId);
+            // Paso B: Obtener listas remotas de Microsoft Graph
+            guard->m_graph->fetchLists([guard, pendingDeletedRemoteIds](bool ok, const QJsonArray &remoteLists, const QString &err) {
+                if (!guard) return;
+                if (!ok) {
+                    qWarning() << "[SyncEngine] Error al obtener listas de Graph:" << err;
+                    guard->finishSyncCycle(false, err);
+                    return;
+                }
+
+                // Obtener listas locales de SQLite
+                auto futureLists = guard->m_repo->fetchLists();
+                auto *watcher = new QFutureWatcher<QList<TaskList>>(guard);
+                connect(watcher, &QFutureWatcher<QList<TaskList>>::finished, guard, [guard, watcher, remoteLists, pendingDeletedRemoteIds]() {
+                    QList<TaskList> localLists = watcher->result();
+                    watcher->deleteLater();
+                    if (!guard) return;
+
+                    auto localToRemoteMap = std::make_shared<QMap<QString, QString>>();
+                    QSet<QString> seenRemoteListIds;
+                    QString defaultRemoteId;
+                    QList<QPair<QString, QString>> newRemoteListsToCreate;
+
+                    for (const auto &val : remoteLists) {
+                        QJsonObject obj = val.toObject();
+                        QString rId = obj.value("id").toString();
+                        QString name = obj.value("displayName").toString();
+                        QString wellKnown = obj.value("wellknownListName").toString();
+
+                        if (rId.isEmpty() || pendingDeletedRemoteIds->contains(rId)) {
+                            continue;
+                        }
+                        seenRemoteListIds.insert(rId);
+
+                        if (wellKnown == QLatin1String("defaultList") || (defaultRemoteId.isEmpty() && name == QLatin1String("Tasks"))) {
+                            defaultRemoteId = rId;
+                            guard->m_repo->updateListRemoteId(QStringLiteral("default-tasks"), rId);
+                            (*localToRemoteMap)[QStringLiteral("default-tasks")] = rId;
+                        } else {
+                            bool found = false;
+                            for (const auto &loc : localLists) {
+                                if (loc.isSpecial || loc.id == QLatin1String("default-tasks")) continue;
+                                if (loc.remoteId == rId || (loc.remoteId.isEmpty() && loc.displayName == name)) {
+                                    (*localToRemoteMap)[loc.id] = rId;
+                                    if (loc.remoteId != rId) {
+                                        guard->m_repo->updateListRemoteId(loc.id, rId);
+                                    }
+                                    if (loc.remoteId == rId && loc.displayName != name) {
+                                        if (loc.syncedAt.isNull()) {
+                                            // Cambios locales pendientes -> subir a Microsoft To Do
+                                            guard->m_graph->updateList(rId, loc.displayName, [guard, locId = loc.id](bool okUpdate, const QString &) {
+                                                if (okUpdate && guard) {
+                                                    guard->m_repo->markListSynced(locId);
+                                                }
+                                            });
+                                        } else {
+                                            // Cambios remotos en MS To Do -> actualizar base local
+                                            TaskList updated = loc;
+                                            updated.displayName = name;
+                                            guard->m_repo->updateList(updated);
+                                            guard->m_repo->markListSynced(loc.id);
                                         }
-                                    });
-                                } else {
-                                    // Cambios remotos en MS To Do -> actualizar base local
-                                    TaskList updated = loc;
-                                    updated.displayName = name;
-                                    m_repo->updateList(updated);
-                                    m_repo->markListSynced(loc.id);
+                                    }
+                                    found = true;
+                                    break;
                                 }
                             }
-                            found = true;
-                            break;
+                            if (!found) {
+                                newRemoteListsToCreate.append({rId, name});
+                            }
                         }
                     }
-                    if (!found) {
-                        auto f = m_repo->upsertRemoteList(rId, name);
-                        TaskList newLoc = f.result();
-                        localToRemoteMap[newLoc.id] = rId;
-                    }
-                }
-            }
 
-            // Subir listas locales que no tengan remoteId
-            for (const auto &loc : localLists) {
-                if (loc.isSpecial) continue;
-                if (loc.remoteId.isEmpty() && !localToRemoteMap.contains(loc.id)) {
-                    m_graph->createList(loc.displayName, [this, loc](bool okCreate, const QJsonObject &newObj, const QString &) {
-                        if (okCreate) {
-                            m_repo->updateListRemoteId(loc.id, newObj.value("id").toString());
+                    // Detectar listas eliminadas remotamente en MS To Do -> eliminar localmente sin reencolar
+                    for (const auto &loc : localLists) {
+                        if (loc.isSpecial || loc.id == QLatin1String("default-tasks")) continue;
+                        if (!loc.remoteId.isEmpty() && loc.syncedAt.isValid() && !seenRemoteListIds.contains(loc.remoteId)) {
+                            guard->m_repo->deleteList(loc.id, false);
                         }
-                    });
-                }
-            }
-
-            // Sincronizar tareas de cada lista
-            if (localToRemoteMap.isEmpty()) {
-                m_isSyncing = false;
-                m_lastSyncedAt = QDateTime::currentDateTime();
-                emit syncStatusChanged();
-                emit lastSyncedAtChanged();
-                emit syncFinished(true, "Sincronizado");
-                return;
-            }
-
-            auto remainingCount = std::make_shared<int>(localToRemoteMap.count());
-            for (auto it = localToRemoteMap.begin(); it != localToRemoteMap.end(); ++it) {
-                QString locId = it.key();
-                QString remId = it.value();
-
-                syncTasksForList(locId, remId, [this, remainingCount]() {
-                    (*remainingCount)--;
-                    if (*remainingCount <= 0) {
-                        m_isSyncing = false;
-                        m_lastSyncedAt = QDateTime::currentDateTime();
-                        emit syncStatusChanged();
-                        emit lastSyncedAtChanged();
-                        emit syncFinished(true, "Sincronización completada");
-                        qDebug() << "[SyncEngine] Ciclo de sincronización finalizado con éxito";
                     }
+
+                    // Coordinar creación asíncrona de listas remotas en SQLite y subida de listas locales nuevas a Graph
+                    auto pendingListOps = std::make_shared<int>(1);
+                    auto startTaskSync = [guard, localToRemoteMap]() {
+                        if (!guard) return;
+                        if (localToRemoteMap->isEmpty()) {
+                            guard->finishSyncCycle(true, QStringLiteral("Sincronizado"));
+                            return;
+                        }
+
+                        auto remainingCount = std::make_shared<int>(localToRemoteMap->count());
+                        for (auto it = localToRemoteMap->begin(); it != localToRemoteMap->end(); ++it) {
+                            QString locId = it.key();
+                            QString remId = it.value();
+
+                            guard->syncTasksForList(locId, remId, [guard, remainingCount]() {
+                                (*remainingCount)--;
+                                if (*remainingCount <= 0 && guard) {
+                                    qDebug() << "[SyncEngine] Ciclo de sincronización finalizado con éxito";
+                                    guard->finishSyncCycle(true, QStringLiteral("Sincronización completada"));
+                                }
+                            });
+                        }
+                    };
+
+                    auto onListOpDone = [pendingListOps, startTaskSync]() {
+                        (*pendingListOps)--;
+                        if (*pendingListOps <= 0) {
+                            startTaskSync();
+                        }
+                    };
+
+                    // Insertar listas remotas nuevas de forma asíncrona (sin bloquear con .result())
+                    for (const auto &pair : newRemoteListsToCreate) {
+                        (*pendingListOps)++;
+                        auto upsertFuture = guard->m_repo->upsertRemoteList(pair.first, pair.second);
+                        auto *upWatcher = new QFutureWatcher<TaskList>(guard);
+                        connect(upWatcher, &QFutureWatcher<TaskList>::finished, guard, [upWatcher, rId = pair.first, localToRemoteMap, onListOpDone]() {
+                            TaskList newLoc = upWatcher->result();
+                            upWatcher->deleteLater();
+                            if (!newLoc.id.isEmpty()) {
+                                (*localToRemoteMap)[newLoc.id] = rId;
+                            }
+                            onListOpDone();
+                        });
+                        upWatcher->setFuture(upsertFuture);
+                    }
+
+                    // Subir listas locales nuevas sin remoteId y agregarlas al mapa para sincronizar sus tareas en este mismo ciclo
+                    for (const auto &loc : localLists) {
+                        if (loc.isSpecial || loc.id == QLatin1String("default-tasks")) continue;
+                        if (loc.remoteId.isEmpty() && !localToRemoteMap->contains(loc.id)) {
+                            (*pendingListOps)++;
+                            guard->m_graph->createList(loc.displayName, [guard, loc, localToRemoteMap, onListOpDone](bool okCreate, const QJsonObject &newObj, const QString &) {
+                                if (okCreate && guard) {
+                                    QString newRemoteId = newObj.value("id").toString();
+                                    if (!newRemoteId.isEmpty()) {
+                                        guard->m_repo->updateListRemoteId(loc.id, newRemoteId);
+                                        (*localToRemoteMap)[loc.id] = newRemoteId;
+                                    }
+                                }
+                                onListOpDone();
+                            });
+                        }
+                    }
+
+                    onListOpDone();
                 });
+                watcher->setFuture(futureLists);
+            });
+        };
+
+        auto onDelOpDone = [pendingDelOps, proceedToFetchLists]() {
+            (*pendingDelOps)--;
+            if (*pendingDelOps <= 0) {
+                proceedToFetchLists();
             }
-        });
-        watcher->setFuture(futureLists);
+        };
+
+        for (const auto &rec : deletedLists) {
+            (*pendingDelOps)++;
+            guard->m_graph->deleteList(rec.remoteId, [guard, rec, pendingDeletedRemoteIds, onDelOpDone](bool ok, int statusCode, const QString &err) {
+                if (ok || statusCode == 404 || statusCode == 410 || err.contains("404")) {
+                    if (guard) guard->m_repo->removeDeletedListRecord(rec.id);
+                } else {
+                    pendingDeletedRemoteIds->insert(rec.remoteId);
+                }
+                onDelOpDone();
+            });
+        }
+
+        onDelOpDone();
     });
+    delListsWatcher->setFuture(deletedListsFuture);
 }
 
 void SyncEngine::syncTasksForList(const QString &localListId, const QString &remoteListId, std::function<void()> onDone) {
@@ -334,6 +423,8 @@ void SyncEngine::syncTasksForList(const QString &localListId, const QString &rem
                     }
                 } else if (type == "absoluteMonthly" || type == "relativeMonthly") {
                     t.recurrence = "monthly";
+                } else if (type == "absoluteYearly" || type == "relativeYearly") {
+                    t.recurrence = "yearly";
                 } else {
                     t.recurrence = "none";
                 }
@@ -409,12 +500,14 @@ void SyncEngine::syncTasksForList(const QString &localListId, const QString &rem
             // 3. Procesar eliminaciones locales pendientes de sincronizar
             auto deletedFuture = m_repo->fetchDeletedTasks();
             auto *delWatcher = new QFutureWatcher<QList<LocalRepository::DeletedTaskRecord>>(this);
-            connect(delWatcher, &QFutureWatcher<QList<LocalRepository::DeletedTaskRecord>>::finished, this, [this, delWatcher, remoteListId, pendingOps, checkDone]() {
+            connect(delWatcher, &QFutureWatcher<QList<LocalRepository::DeletedTaskRecord>>::finished, this, [this, delWatcher, localListId, remoteListId, pendingOps, checkDone]() {
                 QList<LocalRepository::DeletedTaskRecord> deletedRecords = delWatcher->result();
                 delWatcher->deleteLater();
 
                 for (const auto &rec : deletedRecords) {
-                    if (rec.listRemoteId.isEmpty() || rec.listRemoteId == remoteListId) {
+                    bool matchesThisList = (rec.listRemoteId == remoteListId) ||
+                                           (rec.listRemoteId.isEmpty() && localListId == QLatin1String("default-tasks"));
+                    if (matchesThisList) {
                         (*pendingOps)++;
                         m_graph->deleteTask(remoteListId, rec.remoteId, [this, rec, checkDone](bool ok, int statusCode, const QString &err) {
                             if (ok || statusCode == 404 || statusCode == 410 || err.contains("404") || err.contains("Error 404")) {
@@ -428,12 +521,14 @@ void SyncEngine::syncTasksForList(const QString &localListId, const QString &rem
                 // 4. Procesar subtareas eliminadas localmente
                 auto deletedStepsFuture = m_repo->fetchDeletedSteps();
                 auto *delStepsWatcher = new QFutureWatcher<QList<LocalRepository::DeletedStepRecord>>(this);
-                connect(delStepsWatcher, &QFutureWatcher<QList<LocalRepository::DeletedStepRecord>>::finished, this, [this, delStepsWatcher, remoteListId, pendingOps, checkDone]() {
+                connect(delStepsWatcher, &QFutureWatcher<QList<LocalRepository::DeletedStepRecord>>::finished, this, [this, delStepsWatcher, localListId, remoteListId, pendingOps, checkDone]() {
                     QList<LocalRepository::DeletedStepRecord> deletedSteps = delStepsWatcher->result();
                     delStepsWatcher->deleteLater();
 
                     for (const auto &srec : deletedSteps) {
-                        if (srec.listRemoteId.isEmpty() || srec.listRemoteId == remoteListId) {
+                        bool matchesThisList = (srec.listRemoteId == remoteListId) ||
+                                               (srec.listRemoteId.isEmpty() && localListId == QLatin1String("default-tasks"));
+                        if (matchesThisList) {
                             (*pendingOps)++;
                             m_graph->deleteStep(remoteListId, srec.taskRemoteId, srec.remoteId, [this, srec, checkDone](bool ok, int statusCode, const QString &err) {
                                 if (ok || statusCode == 404 || statusCode == 410 || err.contains("404") || err.contains("Error 404")) {

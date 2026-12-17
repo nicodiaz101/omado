@@ -33,14 +33,14 @@ int CliRunner::run(const QStringList &args, LocalRepository *repo) {
 
     if (subCmd == QLatin1String("add")) {
         if (args.count() < 2) {
-            std::cerr << "Uso: omado add \"<texto natural>\" [--today]" << std::endl;
+            std::cerr << "Uso: omado add \"<texto natural>\" [--today|--my-day]" << std::endl;
             return 1;
         }
 
         bool addToMyDay = false;
         QStringList textParts;
         for (int i = 1; i < args.count(); ++i) {
-            if (args.at(i) == QLatin1String("--today")) {
+            if (args.at(i) == QLatin1String("--today") || args.at(i) == QLatin1String("--my-day")) {
                 addToMyDay = true;
             } else {
                 textParts.append(args.at(i));
@@ -71,8 +71,40 @@ int CliRunner::run(const QStringList &args, LocalRepository *repo) {
     } else if (subCmd == QLatin1String("list")) {
         bool jsonOutput = args.contains(QLatin1String("--json"));
         bool todayOnly = args.contains(QLatin1String("--today"));
+        bool overdueOnly = args.contains(QLatin1String("--overdue"));
 
-        if (todayOnly) {
+        if (overdueOnly) {
+            QString jsonStr;
+            if (useDBus) {
+                QDBusReply<QString> reply = daemonIface->call(QStringLiteral("GetOverdueTasks"));
+                if (reply.isValid()) {
+                    jsonStr = reply.value();
+                }
+            }
+            if (jsonStr.isEmpty()) {
+                DaemonService daemon(repo);
+                jsonStr = daemon.GetOverdueTasks();
+            }
+
+            if (jsonOutput) {
+                std::cout << jsonStr.toStdString() << std::endl;
+            } else {
+                QJsonDocument doc = QJsonDocument::fromJson(jsonStr.toUtf8());
+                QJsonArray arr = doc.array();
+                if (arr.isEmpty()) {
+                    std::cout << "No hay tareas vencidas." << std::endl;
+                } else {
+                    for (const auto &val : arr) {
+                        QJsonObject o = val.toObject();
+                        std::cout << "[!] "
+                                  << o.value("title").toString().toStdString()
+                                  << " (" << o.value("id").toString().toStdString() << ")"
+                                  << std::endl;
+                    }
+                }
+            }
+            return 0;
+        } else if (todayOnly) {
             QString jsonStr;
             if (useDBus) {
                 QDBusReply<QString> reply = daemonIface->call(QStringLiteral("GetTasksForToday"));
@@ -129,13 +161,15 @@ int CliRunner::run(const QStringList &args, LocalRepository *repo) {
         }
         QString taskId = args.at(1);
         bool ok = false;
+        bool handledViaDBus = false;
         if (useDBus) {
             QDBusReply<bool> reply = daemonIface->call(QStringLiteral("ToggleTask"), taskId, true);
             if (reply.isValid()) {
                 ok = reply.value();
+                handledViaDBus = true;
             }
         }
-        if (!ok) {
+        if (!handledViaDBus) {
             DaemonService daemon(repo);
             ok = daemon.ToggleTask(taskId, true);
         }
@@ -154,13 +188,15 @@ int CliRunner::run(const QStringList &args, LocalRepository *repo) {
         }
         QString taskId = args.at(1);
         bool ok = false;
+        bool handledViaDBus = false;
         if (useDBus) {
             QDBusReply<bool> reply = daemonIface->call(QStringLiteral("RescheduleTaskForMyDay"), taskId);
             if (reply.isValid()) {
                 ok = reply.value();
+                handledViaDBus = true;
             }
         }
-        if (!ok) {
+        if (!handledViaDBus) {
             DaemonService daemon(repo);
             ok = daemon.RescheduleTaskForMyDay(taskId);
         }
@@ -172,9 +208,21 @@ int CliRunner::run(const QStringList &args, LocalRepository *repo) {
             std::cerr << "Error reprogramando tarea: " << taskId.toStdString() << std::endl;
             return 1;
         }
+    } else if (subCmd == QLatin1String("sync")) {
+        if (useDBus) {
+            daemonIface->call(QDBus::NoBlock, QStringLiteral("RequestSync"));
+            std::cout << "Sincronización solicitada al daemon de OmaDo." << std::endl;
+            return 0;
+        }
+        if (QStandardPaths::isTestModeEnabled()) {
+            std::cout << "Sincronización solicitada (modo test)." << std::endl;
+            return 0;
+        }
+        std::cerr << "Daemon de OmaDo no disponible. Inicia 'omado --daemon' primero." << std::endl;
+        return 1;
     }
 
     std::cerr << "Subcomando desconocido: " << subCmd.toStdString() << std::endl;
-    std::cerr << "Subcomandos disponibles: add, list, done, reschedule" << std::endl;
+    std::cerr << "Subcomandos disponibles: add, list, done, reschedule, sync" << std::endl;
     return 1;
 }

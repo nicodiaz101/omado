@@ -59,6 +59,26 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(translator.currentLanguage(), QStringLiteral("en"), 2000);
         QCOMPARE(translator.translate("", "My Day"), QStringLiteral("My Day"));
     }
+
+    void testAllEmbeddedLanguagesAndDeprecationNotice() {
+        Translator translator(nullptr, this);
+
+        translator.loadLanguage(QStringLiteral("fr"));
+        QCOMPARE(translator.translate("", "Understood"), QStringLiteral("Compris"));
+        QVERIFY(translator.translate("", "Sign in with Microsoft To Do").contains(QStringLiteral("Microsoft To Do")));
+
+        translator.loadLanguage(QStringLiteral("de"));
+        QCOMPARE(translator.translate("", "Understood"), QStringLiteral("Verstanden"));
+
+        translator.loadLanguage(QStringLiteral("pt_BR"));
+        QCOMPARE(translator.translate("", "Understood"), QStringLiteral("Entendi"));
+
+        translator.loadLanguage(QStringLiteral("ja"));
+        QCOMPARE(translator.translate("", "Understood"), QStringLiteral("了解しました"));
+
+        translator.loadLanguage(QStringLiteral("zh-CN"));
+        QCOMPARE(translator.translate("", "Understood"), QStringLiteral("知道了"));
+    }
 };
 
 QTEST_MAIN(tst_Translator)

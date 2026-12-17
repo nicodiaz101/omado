@@ -1,5 +1,8 @@
 #include <QtTest>
 #include <QSignalSpy>
+#include <QStandardPaths>
+#include <QSettings>
+#include <QTemporaryDir>
 #include "core/Database.h"
 #include "models/LocalRepository.h"
 #include "models/TaskModel.h"
@@ -8,11 +11,15 @@ class tst_TaskModel : public QObject {
     Q_OBJECT
 
 private:
+    QTemporaryDir m_settingsDir;
     Database *m_db = nullptr;
     LocalRepository *m_repo = nullptr;
 
 private slots:
     void initTestCase() {
+        QStandardPaths::setTestModeEnabled(true);
+        QVERIFY(m_settingsDir.isValid());
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, m_settingsDir.path());
         m_db = new Database(this);
         QVERIFY(m_db->initialize());
         m_repo = new LocalRepository(this);
@@ -256,6 +263,64 @@ private slots:
 
         // Limpieza
         m_repo->deleteTask(created.id).result();
+        m_repo->deleteList(list.id).result();
+    }
+
+    void testUpdateByIdAndRecurrence() {
+        TaskList list = m_repo->createList("Lista UpdateById").result();
+        TaskModel model(m_repo);
+        model.setCurrentListId(list.id);
+        QTRY_COMPARE(model.rowCount(), 0);
+
+        model.addTask("Título inicial");
+        QCOMPARE(model.rowCount(), 1);
+        QString taskId = model.data(model.index(0, 0), TaskModel::IdRole).toString();
+
+        model.updateTaskTitleById(taskId, "Título actualizado");
+        model.updateTaskBodyById(taskId, "Nota guardada con https://example.com");
+        model.updateTaskRecurrence(0, "yearly");
+
+        QCOMPARE(model.data(model.index(0, 0), TaskModel::TitleRole).toString(), QStringLiteral("Título actualizado"));
+        QCOMPARE(model.data(model.index(0, 0), TaskModel::BodyRole).toString(), QStringLiteral("Nota guardada con https://example.com"));
+        QCOMPARE(model.data(model.index(0, 0), TaskModel::RecurrenceRole).toString(), QStringLiteral("yearly"));
+
+        QTRY_VERIFY([&]() {
+            Task fetched = m_repo->fetchTaskById(taskId).result();
+            return fetched.title == QStringLiteral("Título actualizado") &&
+                   fetched.body == QStringLiteral("Nota guardada con https://example.com") &&
+                   fetched.recurrence == QStringLiteral("yearly");
+        }());
+
+        m_repo->deleteList(list.id).result();
+    }
+
+    void testHyprlandShortcutRejectsLuaInjection() {
+        TaskModel model(m_repo);
+        QCOMPARE(model.configureHyprlandShortcut(QStringLiteral("SUPER + \"); os.execute(\"id")), false);
+        QCOMPARE(model.configureHyprlandShortcut(QStringLiteral("SUPER + T\nos.execute('id')")), false);
+        QCOMPARE(model.configureHyprlandShortcut(QStringLiteral("SUPER;ALT")), false);
+    }
+
+    void testTodayTaskWithPastMorningReminderNotOverdue() {
+        TaskList list = m_repo->createList("Lista Today Reminder").result();
+        Task t;
+        t.listId = list.id;
+        t.title = "Tarea de hoy con recordatorio pasado";
+        t.dueDate = QDate::currentDate();
+        t.reminderAt = QDateTime(QDate::currentDate(), QTime(0, 1));
+        t.isCompleted = false;
+        Task created = m_repo->createTask(t).result();
+
+        QList<Task> overdue = m_repo->fetchOverdueTasks().result();
+        bool found = false;
+        for (const Task &ot : overdue) {
+            if (ot.id == created.id) {
+                found = true;
+                break;
+            }
+        }
+        QVERIFY(!found);
+
         m_repo->deleteList(list.id).result();
     }
 };

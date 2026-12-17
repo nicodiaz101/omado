@@ -15,6 +15,7 @@ Rectangle {
 
     property bool isCompleted: model.isCompleted
     property bool isHighImportance: model.importance === "high"
+    property bool isOverdue: !root.isCompleted && model.dueDate !== "" && model.dueDate < Qt.formatDate(new Date(), "yyyy-MM-dd")
 
     RowLayout {
         anchors.fill: parent
@@ -56,10 +57,10 @@ Rectangle {
                 elide: Text.ElideRight
             }
 
-            // Subtitle badges (steps / due date / reminder)
+            // Subtitle badges (steps / due date / reminder / recurrence)
             Row {
                 spacing: 8
-                visible: model.hasSteps || (model.dueDate !== "") || (model.reminderAt !== "")
+                visible: model.hasSteps || (model.dueDate !== "") || (model.reminderAt !== "") || (model.recurrence !== "" && model.recurrence !== "none")
 
                 // Steps count badge
                 Row {
@@ -90,14 +91,14 @@ Rectangle {
                     AppIcon {
                         name: "calendar"
                         size: 11
-                        color: Theme.accent
-                        opacity: 0.8
+                        color: root.isOverdue ? Theme.error : Theme.accent
+                        opacity: 0.85
                     }
 
                     Text {
                         text: model.dueDate
-                        color: Theme.accent
-                        opacity: 0.8
+                        color: root.isOverdue ? Theme.error : Theme.accent
+                        opacity: 0.85
                         font.family: "iA Writer Mono"
                         font.pixelSize: 11
                     }
@@ -123,6 +124,16 @@ Rectangle {
                         font.pixelSize: 11
                     }
                 }
+
+                // Recurrence badge
+                AppIcon {
+                    visible: model.recurrence !== "" && model.recurrence !== "none"
+                    name: "repeat"
+                    size: 11
+                    color: Theme.foreground
+                    opacity: 0.5
+                    anchors.verticalCenter: parent.verticalCenter
+                }
             }
         }
 
@@ -133,7 +144,7 @@ Rectangle {
 
             AppIcon {
                 anchors.centerIn: parent
-                name: "star"
+                name: root.isHighImportance ? "star-filled" : "star"
                 size: 16
                 color: root.isHighImportance ? Theme.accent : Theme.border
                 opacity: root.isHighImportance ? 1.0 : (mouseAreaStar.containsMouse ? 0.8 : 0.3)

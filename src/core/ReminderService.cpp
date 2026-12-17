@@ -65,7 +65,7 @@ QString ReminderService::formatNotificationBody(const Task &task) const {
     if (!pendingSteps.isEmpty()) {
         QString stepText = pendingSteps.join(QLatin1Char('\n'));
         if (count > 3) {
-            stepText += QStringLiteral("\n(+%1 más...)").arg(count - 3);
+            stepText += QLatin1Char('\n') + tr("(+%1 more...)").arg(count - 3);
         }
         sections.append(stepText);
     }
@@ -92,7 +92,7 @@ void ReminderService::checkReminders() {
         m_isChecking = false;
 
         for (const Task &task : pendingTasks) {
-            QString title = tr("Reminder: ") + task.title.toHtmlEscaped();
+            QString title = tr("Reminder: %1").arg(task.title);
             QString body = formatNotificationBody(task);
 
             // Acciones para Omarchy 4.5 / Omapager (pares: id, texto)
@@ -102,6 +102,7 @@ void ReminderService::checkReminders() {
 
             QVariantMap hints;
             hints.insert(QStringLiteral("desktop-entry"), QStringLiteral("omado"));
+            hints.insert(QStringLiteral("transient"), false);
             if (task.importance == QLatin1String("high")) {
                 hints.insert(QStringLiteral("urgency"), static_cast<uchar>(2)); // Urgencia crítica
             } else {

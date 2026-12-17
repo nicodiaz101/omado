@@ -6,11 +6,18 @@
 #include <QJsonArray>
 #include <QUrl>
 #include <QTimer>
+#include <QStandardPaths>
 #include <QDebug>
 #include <memory>
 
 GraphClient::GraphClient(AuthManager *auth, QObject *parent)
-    : QObject(parent), m_auth(auth), m_nam(nullptr) {}
+    : QObject(parent), m_auth(auth), m_nam(nullptr), m_baseUrl(QString::fromLatin1(kBaseUrl)) {}
+
+void GraphClient::setBaseUrlForTesting(const QString &baseUrl) {
+    if (QStandardPaths::isTestModeEnabled() && !baseUrl.trimmed().isEmpty()) {
+        m_baseUrl = baseUrl.trimmed();
+    }
+}
 
 QNetworkAccessManager *GraphClient::networkAccessManager() {
     if (m_auth) {
@@ -38,19 +45,26 @@ void GraphClient::sendAuthorizedRequest(const QString &method, const QString &en
         }
 
         QUrl url;
-        if (endpoint.startsWith(QLatin1String("https://"))) {
+        if (endpoint.startsWith(QLatin1String("https://")) || endpoint.startsWith(QLatin1String("http://"))) {
             url = QUrl(endpoint);
-            if (url.scheme() != QLatin1String("https") || url.host().toLower() != QLatin1String("graph.microsoft.com") || !url.path().startsWith(QLatin1String("/v1.0/"))) {
+            bool isTrustedGraph = (url.scheme() == QLatin1String("https") &&
+                                   url.host().toLower() == QLatin1String("graph.microsoft.com") &&
+                                   url.path().startsWith(QLatin1String("/v1.0/")));
+            bool isTrustedLocalTest = QStandardPaths::isTestModeEnabled() &&
+                                      url.scheme() == QLatin1String("http") &&
+                                      (url.host() == QLatin1String("127.0.0.1") || url.host() == QLatin1String("localhost"));
+            if (!isTrustedGraph && !isTrustedLocalTest) {
                 qWarning() << "[GraphClient] Rechazando URL no confiable para Bearer Token:" << endpoint;
                 if (callback) callback(false, 0, QByteArray(), QStringLiteral("URL no confiable rechazada por seguridad"));
                 return;
             }
         } else {
-            url = QUrl(QString::fromLatin1(kBaseUrl) + endpoint);
+            url = QUrl(m_baseUrl + endpoint);
         }
 
         QNetworkRequest req(url);
         req.setTransferTimeout(15000); // 15 segundos timeout (OMA-A05)
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
         req.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         req.setRawHeader("Prefer", "outlook.timezone=\"UTC\"");
@@ -111,8 +125,11 @@ void GraphClient::sendAuthorizedRequest(const QString &method, const QString &en
                 if (errStr.isEmpty() || errStr == QLatin1String("Unknown error")) {
                     errStr = QStringLiteral("HTTP error %1").arg(statusCode);
                 }
-                qWarning() << "[GraphClient] Error HTTP" << statusCode << ":" << errStr;
-                emit networkError(errStr);
+                bool isIdempotentDeleteNotFound = (method == QLatin1String("DELETE") && (statusCode == 404 || statusCode == 410));
+                if (!isIdempotentDeleteNotFound) {
+                    qWarning() << "[GraphClient] Error HTTP" << statusCode << ":" << errStr;
+                    emit networkError(errStr);
+                }
                 if (callback) callback(false, statusCode, respData, errStr);
             } else {
                 if (callback) callback(true, statusCode, respData, QString());
@@ -180,15 +197,25 @@ QJsonObject GraphClient::taskToJson(const Task &task) {
             pattern["type"] = QStringLiteral("absoluteMonthly");
             pattern["interval"] = 1;
             pattern["dayOfMonth"] = task.dueDate.isValid() ? task.dueDate.day() : 1;
+        } else if (task.recurrence == "yearly") {
+            pattern["type"] = QStringLiteral("absoluteYearly");
+            pattern["interval"] = 1;
+            QDate refDate = task.dueDate.isValid() ? task.dueDate : QDate::currentDate();
+            pattern["dayOfMonth"] = refDate.day();
+            pattern["month"] = refDate.month();
         }
 
-        range["type"] = QStringLiteral("noEnd");
-        range["startDate"] = task.dueDate.isValid() ? task.dueDate.toString(Qt::ISODate) : QDate::currentDate().toString(Qt::ISODate);
-        range["recurrenceTimeZone"] = QStringLiteral("UTC");
+        if (!pattern.isEmpty()) {
+            range["type"] = QStringLiteral("noEnd");
+            range["startDate"] = task.dueDate.isValid() ? task.dueDate.toString(Qt::ISODate) : QDate::currentDate().toString(Qt::ISODate);
+            range["recurrenceTimeZone"] = QStringLiteral("UTC");
 
-        recObj["pattern"] = pattern;
-        recObj["range"] = range;
-        obj["recurrence"] = recObj;
+            recObj["pattern"] = pattern;
+            recObj["range"] = range;
+            obj["recurrence"] = recObj;
+        }
+    } else if (!task.remoteId.isEmpty()) {
+        obj["recurrence"] = QJsonValue::Null;
     }
 
     return obj;
@@ -237,10 +264,10 @@ void GraphClient::updateList(const QString &remoteListId, const QString &display
     });
 }
 
-void GraphClient::deleteList(const QString &remoteListId, std::function<void(bool success, const QString &error)> callback) {
+void GraphClient::deleteList(const QString &remoteListId, std::function<void(bool success, int statusCode, const QString &error)> callback) {
     QString encodedListId = QString::fromUtf8(QUrl::toPercentEncoding(remoteListId));
-    sendAuthorizedRequest("DELETE", QStringLiteral("/lists/%1").arg(encodedListId), QByteArray(), [callback](bool ok, int, const QByteArray &, const QString &err) {
-        if (callback) callback(ok, err);
+    sendAuthorizedRequest("DELETE", QStringLiteral("/lists/%1").arg(encodedListId), QByteArray(), [callback](bool ok, int statusCode, const QByteArray &, const QString &err) {
+        if (callback) callback(ok, statusCode, err);
     });
 }
 

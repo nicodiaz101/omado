@@ -502,12 +502,22 @@ QFuture<QList<Task>> LocalRepository::fetchOverdueTasks() {
         QList<Task> tasks;
         QSqlDatabase db = getThreadDb();
         QSqlQuery q(db);
-        // Tareas incompletas vencidas por due_date < hoy O reminder_at < now (y no completadas)
+        // Tareas incompletas vencidas de días anteriores (due_date < hoy o reminder_at < hoy sin due_date)
         QString todayStr = QDate::currentDate().toString(Qt::ISODate);
-        QString nowStr = QDateTime::currentDateTime().toString(Qt::ISODate);
-        q.prepare("SELECT * FROM tasks WHERE is_completed = 0 AND ((due_date IS NOT NULL AND due_date != '' AND due_date < :today) OR (reminder_at IS NOT NULL AND reminder_at != '' AND reminder_at < :now)) ORDER BY sort_order ASC, created_at DESC");
+        q.prepare(R"(
+            SELECT * FROM tasks
+            WHERE is_completed = 0
+              AND (
+                  (due_date IS NOT NULL AND due_date != '' AND substr(due_date, 1, 10) < :today)
+                  OR (
+                      (due_date IS NULL OR due_date = '')
+                      AND reminder_at IS NOT NULL AND reminder_at != ''
+                      AND substr(reminder_at, 1, 10) < :today
+                  )
+              )
+            ORDER BY sort_order ASC, created_at DESC
+        )");
         q.bindValue(":today", todayStr);
-        q.bindValue(":now", nowStr);
         if (q.exec()) {
             while (q.next()) tasks.append(mapToTask(q, db, false));
             populateStepsForTasks(tasks, db);
@@ -530,13 +540,57 @@ QFuture<bool> LocalRepository::updateList(const TaskList &list) {
     });
 }
 
-QFuture<bool> LocalRepository::deleteList(const QString &id) {
-    return QtConcurrent::run(&m_threadPool, [id]() {
+QFuture<bool> LocalRepository::deleteList(const QString &id, bool recordForRemoteSync) {
+    return QtConcurrent::run(&m_threadPool, [id, recordForRemoteSync]() {
         QSqlDatabase db = getThreadDb();
+        bool okTrans = db.transaction();
+
+        if (recordForRemoteSync) {
+            QString remoteId;
+            {
+                QSqlQuery qf(db);
+                qf.prepare("SELECT remote_id FROM task_lists WHERE id = :id AND is_special = 0 AND id != 'default-tasks' LIMIT 1");
+                qf.bindValue(":id", id);
+                if (qf.exec() && qf.next()) {
+                    remoteId = qf.value(0).toString();
+                }
+                qf.finish();
+            }
+            if (!remoteId.isEmpty()) {
+                QSqlQuery qd(db);
+                qd.prepare("INSERT OR REPLACE INTO deleted_lists (id, remote_id, deleted_at) VALUES (:id, :remote_id, :deleted_at)");
+                qd.bindValue(":id", id);
+                qd.bindValue(":remote_id", remoteId);
+                qd.bindValue(":deleted_at", QDateTime::currentDateTime().toString(Qt::ISODate));
+                qd.exec();
+                qd.finish();
+
+                // Limpiar eliminaciones pendientes de tareas/subtareas de esta lista remota
+                QSqlQuery qdt(db);
+                qdt.prepare("DELETE FROM deleted_tasks WHERE list_remote_id = :list_remote_id");
+                qdt.bindValue(":list_remote_id", remoteId);
+                qdt.exec();
+                qdt.finish();
+
+                QSqlQuery qds(db);
+                qds.prepare("DELETE FROM deleted_steps WHERE list_remote_id = :list_remote_id");
+                qds.bindValue(":list_remote_id", remoteId);
+                qds.exec();
+                qds.finish();
+            }
+        }
+
         QSqlQuery q(db);
-        q.prepare("DELETE FROM task_lists WHERE id = :id AND is_special = 0");
+        q.prepare("DELETE FROM task_lists WHERE id = :id AND is_special = 0 AND id != 'default-tasks'");
         q.bindValue(":id", id);
-        return q.exec();
+        bool ok = q.exec();
+        if (ok) {
+            if (okTrans) db.commit();
+        } else {
+            qWarning() << "[LocalRepository] deleteList error:" << q.lastError().text();
+            if (okTrans) db.rollback();
+        }
+        return ok;
     });
 }
 
@@ -730,20 +784,6 @@ QFuture<QList<Task>> LocalRepository::getPendingReminders() {
     });
 }
 
-QString LocalRepository::getListRemoteId(const QString &localListId) {
-    if (localListId.isEmpty()) return QString();
-    QSqlDatabase db = getThreadDb();
-    QSqlQuery q(db);
-    q.prepare("SELECT remote_id FROM task_lists WHERE id = :id LIMIT 1");
-    q.bindValue(":id", localListId);
-    if (q.exec() && q.next()) {
-        QString res = q.value(0).toString();
-        q.finish();
-        return res;
-    }
-    return QString();
-}
-
 QFuture<bool> LocalRepository::updateListRemoteId(const QString &listId, const QString &remoteId) {
     return QtConcurrent::run(&m_threadPool, [listId, remoteId]() {
         QSqlDatabase db = getThreadDb();
@@ -763,6 +803,28 @@ QFuture<bool> LocalRepository::markListSynced(const QString &listId) {
         q.prepare("UPDATE task_lists SET synced_at = :now WHERE id = :id");
         q.bindValue(":now", QDateTime::currentDateTime().toString(Qt::ISODate));
         q.bindValue(":id", listId);
+        return q.exec();
+    });
+}
+
+QFuture<QList<LocalRepository::DeletedListRecord>> LocalRepository::fetchDeletedLists() {
+    return QtConcurrent::run(&m_threadPool, []() {
+        QList<LocalRepository::DeletedListRecord> list;
+        QSqlDatabase db = getThreadDb();
+        QSqlQuery q("SELECT id, remote_id FROM deleted_lists", db);
+        while (q.next()) {
+            list.append({q.value(0).toString(), q.value(1).toString()});
+        }
+        return list;
+    });
+}
+
+QFuture<bool> LocalRepository::removeDeletedListRecord(const QString &id) {
+    return QtConcurrent::run(&m_threadPool, [id]() {
+        QSqlDatabase db = getThreadDb();
+        QSqlQuery q(db);
+        q.prepare("DELETE FROM deleted_lists WHERE id = :id");
+        q.bindValue(":id", id);
         return q.exec();
     });
 }
@@ -846,12 +908,24 @@ QFuture<TaskList> LocalRepository::upsertRemoteList(const QString &remoteId, con
     return QtConcurrent::run(&m_threadPool, [remoteId, displayName]() {
         TaskList l;
         QSqlDatabase db = getThreadDb();
+
+        // No resucitar listas que fueron eliminadas localmente y están pendientes de sync
+        {
+            QSqlQuery qdel(db);
+            qdel.prepare("SELECT 1 FROM deleted_lists WHERE remote_id = :remote_id LIMIT 1");
+            qdel.bindValue(":remote_id", remoteId);
+            if (qdel.exec() && qdel.next()) {
+                return TaskList();
+            }
+        }
+
         QSqlQuery q(db);
         q.prepare("SELECT id, display_name, is_special, sort_order, remote_id, synced_at FROM task_lists WHERE remote_id = :remote_id LIMIT 1");
         q.bindValue(":remote_id", remoteId);
         if (q.exec() && q.next()) {
             l = mapToTaskList(q);
-            if (l.displayName != displayName) {
+            // Solo sobreescribir nombre desde remoto si no hay un renombrado local pendiente (synced_at IS NULL)
+            if (l.displayName != displayName && l.syncedAt.isValid()) {
                 l.displayName = displayName;
                 QSqlQuery qu(db);
                 qu.prepare("UPDATE task_lists SET display_name = :name, synced_at = :synced WHERE id = :id");
@@ -888,6 +962,19 @@ QFuture<Task> LocalRepository::upsertRemoteTask(const QString &localListId, cons
         Task t = task;
         QSqlDatabase db = getThreadDb();
         bool okTrans = db.transaction();
+
+        // No resucitar tareas eliminadas localmente pendientes de borrado remoto
+        {
+            QSqlQuery qdel(db);
+            qdel.prepare("SELECT 1 FROM deleted_tasks WHERE remote_id = :remote_id LIMIT 1");
+            qdel.bindValue(":remote_id", t.remoteId);
+            if (qdel.exec() && qdel.next()) {
+                qdel.finish();
+                if (okTrans) db.rollback();
+                return Task();
+            }
+        }
+
         QSqlQuery q(db);
         q.prepare("SELECT * FROM tasks WHERE remote_id = :remote_id LIMIT 1");
         q.bindValue(":remote_id", t.remoteId);
@@ -1044,18 +1131,44 @@ QFuture<TaskStep> LocalRepository::upsertRemoteStep(const QString &taskId, const
         TaskStep s = step;
         s.taskId = taskId;
         QString now = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
-        s.syncedAt = now;
-        s.updatedAt = now;
 
         QSqlDatabase db = getThreadDb();
+
+        // No resucitar subtareas eliminadas localmente pendientes de sync
+        {
+            QSqlQuery qdel(db);
+            qdel.prepare("SELECT 1 FROM deleted_steps WHERE remote_id = :remote_id LIMIT 1");
+            qdel.bindValue(":remote_id", s.remoteId);
+            if (qdel.exec() && qdel.next()) {
+                return TaskStep();
+            }
+        }
+
         QSqlQuery q(db);
-        q.prepare("SELECT id, sort_order FROM task_steps WHERE task_id = :task_id AND remote_id = :remote_id LIMIT 1");
+        q.prepare("SELECT id, sort_order, title, is_completed, updated_at, synced_at FROM task_steps WHERE task_id = :task_id AND remote_id = :remote_id LIMIT 1");
         q.bindValue(":task_id", taskId);
         q.bindValue(":remote_id", s.remoteId);
         if (q.exec() && q.next()) {
-            s.id = q.value(0).toString();
-            s.sortOrder = q.value(1).toInt();
+            TaskStep existing;
+            existing.id = q.value(0).toString();
+            existing.taskId = taskId;
+            existing.sortOrder = q.value(1).toInt();
+            existing.title = q.value(2).toString();
+            existing.isCompleted = q.value(3).toBool();
+            existing.remoteId = s.remoteId;
+            existing.updatedAt = q.value(4).toString();
+            existing.syncedAt = q.value(5).toString();
             q.finish();
+
+            bool isLocallyDirty = !existing.updatedAt.isEmpty() && (existing.syncedAt.isEmpty() || existing.updatedAt > existing.syncedAt);
+            if (isLocallyDirty) {
+                return existing;
+            }
+
+            s.id = existing.id;
+            s.sortOrder = existing.sortOrder;
+            s.syncedAt = now;
+            s.updatedAt = now;
 
             QSqlQuery qu(db);
             qu.prepare("UPDATE task_steps SET title = :title, is_completed = :is_completed, updated_at = :updated, synced_at = :synced WHERE id = :id");
@@ -1069,6 +1182,8 @@ QFuture<TaskStep> LocalRepository::upsertRemoteStep(const QString &taskId, const
         }
         q.finish();
 
+        s.syncedAt = now;
+        s.updatedAt = now;
         if (s.id.isEmpty()) s.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         QSqlQuery qi(db);
         qi.prepare("INSERT INTO task_steps (id, task_id, title, is_completed, sort_order, remote_id, updated_at, synced_at) VALUES (:id, :task_id, :title, :is_completed, :sort_order, :remote_id, :updated, :synced)");

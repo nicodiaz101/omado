@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-VERSION="2.0.1"
+VERSION="2.0.2"
 
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
@@ -46,6 +46,7 @@ if [ "$EUID" -eq 0 ]; then
     mkdir -p /etc/systemd/user
     cp ../systemd/omado.service /etc/systemd/user/omado.service 2>/dev/null || true
     sed -i "s|ExecStart=/usr/bin/omado|ExecStart=/usr/local/bin/omado|" /etc/systemd/user/omado.service 2>/dev/null || true
+    sed -i "s|Exec=/usr/bin/omado|Exec=/usr/local/bin/omado|" /usr/local/share/dbus-1/services/io.omarchy.OmaDo.service 2>/dev/null || true
     rm -f /etc/xdg/autostart/omado-daemon.desktop
     rm -f /usr/share/applications/omado-daemon.desktop
     rm -f /usr/local/share/applications/omado-daemon.desktop

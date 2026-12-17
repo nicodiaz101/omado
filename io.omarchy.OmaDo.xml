@@ -2,7 +2,7 @@
 <node>
   <interface name="io.omarchy.OmaDo">
     <signal name="TasksChanged">
-      <arg name="listId" type="s" direction="out"/>
+      <arg name="listId" type="s"/>
     </signal>
     <signal name="TodayTasksChanged">
     </signal>
@@ -52,11 +52,13 @@
     </method>
     <method name="RequestSync">
     </method>
+    <method name="NotifyAuthChanged">
+    </method>
     <signal name="SyncStarted">
     </signal>
     <signal name="SyncFinished">
-      <arg name="success" type="b" direction="out"/>
-      <arg name="message" type="s" direction="out"/>
+      <arg name="success" type="b"/>
+      <arg name="message" type="s"/>
     </signal>
   </interface>
 </node>

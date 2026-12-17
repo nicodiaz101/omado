@@ -3,12 +3,18 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
+import OmaDo.Auth 1.0
+import OmaDo.Sync 1.0
 import "components"
 
 ApplicationWindow {
     id: quickAddWindow
     width: 600
     height: 104
+    minimumWidth: width
+    maximumWidth: width
+    minimumHeight: height
+    maximumHeight: height
     visible: true
     title: "OmaDo Quick Add"
 
@@ -103,6 +109,9 @@ ApplicationWindow {
                 text: quickAddWindow.initialText
 
                 onTaskAdded: {
+                    if (AuthManager.isAuthenticated) {
+                        SyncEngine.syncNow()
+                    }
                     quickAddWindow.close()
                 }
 

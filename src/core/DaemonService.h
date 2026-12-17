@@ -29,6 +29,7 @@ public slots:
     Q_SCRIPTABLE bool ToggleTask(const QString &taskId, bool completed);
     Q_SCRIPTABLE bool DeleteTask(const QString &taskId);
     Q_SCRIPTABLE void RequestSync();
+    Q_SCRIPTABLE void NotifyAuthChanged();
 
     // Extensiones Omarchy 4.5
     Q_SCRIPTABLE QString CreateTaskFromNaturalText(const QString &rawInput, bool addToMyDay = false);
@@ -43,6 +44,8 @@ signals:
     Q_SCRIPTABLE void SyncStarted();
     Q_SCRIPTABLE void SyncFinished(bool success, const QString &message);
     void SyncRequested();
+    void SyncScheduled(int delayMs);
+    void AuthChangedRequested();
 
 private:
     LocalRepository *m_repository;
