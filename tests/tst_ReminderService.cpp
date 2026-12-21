@@ -151,10 +151,12 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(actionProcessedSpy.count(), 1, 3000);
         QCOMPARE(actionProcessedSpy.first().at(1).toString(), QStringLiteral("snooze-15"));
 
-        // Verificar que reminder_at se movió a futuro y reminded volvió a 0
+        // Verificar invariante v3: snoozedUntil se movió a futuro sin modificar dueAt ni reminderAt
         QTRY_VERIFY_WITH_TIMEOUT([&]() {
             Task updated = m_repo->fetchTaskById(created.id).result();
-            return updated.reminded == false && updated.reminderAt > QDateTime::currentDateTime().addSecs(10 * 60);
+            return updated.snoozedUntil.isValid()
+                && updated.snoozedUntil > QDateTime::currentDateTimeUtc().addSecs(10 * 60)
+                && updated.dueAt == created.dueAt;
         }(), 3000);
 
         // Limpieza

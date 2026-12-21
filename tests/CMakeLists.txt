@@ -5,6 +5,7 @@ add_definitions(-DTEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 set(TEST_TARGETS
     tst_ThemeReader
     tst_Database
+    tst_HybridLogicalClock
     tst_LocalRepository
     tst_NotificationService
     tst_ReminderService

@@ -333,8 +333,8 @@ void TaskModel::loadTasks() {
     } else if (m_currentListId == "special-schedule") {
         m_watcher.setFuture(m_repo->fetchScheduleTasks());
     } else if (m_currentListId == "special-tasks") {
-        // Tasks muestra su propia lista por defecto (default-tasks), no todas las listas
-        m_watcher.setFuture(m_repo->fetchTasks("default-tasks"));
+        // Tasks muestra su propia lista Inbox canónica, no todas las listas
+        m_watcher.setFuture(m_repo->fetchTasks(QString::fromLatin1(TaskList::kInboxListId)));
     } else if (!m_currentListId.isEmpty()) {
         m_watcher.setFuture(m_repo->fetchTasks(m_currentListId));
     } else {
@@ -546,13 +546,13 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
             t.isMyDay = true;
         }
     } else if (m_currentListId == "special-myday") {
-        t.listId = "default-tasks";
+        t.listId = QString::fromLatin1(TaskList::kInboxListId);
         t.isMyDay = true;
     } else if (m_currentListId == "special-schedule") {
-        t.listId = "default-tasks";
+        t.listId = QString::fromLatin1(TaskList::kInboxListId);
         if (!t.dueDate.isValid()) t.dueDate = QDate::currentDate();
     } else if (m_currentListId == "special-tasks" || m_currentListId.isEmpty()) {
-        t.listId = "default-tasks";
+        t.listId = QString::fromLatin1(TaskList::kInboxListId);
     } else {
         t.listId = m_currentListId;
     }
@@ -572,7 +572,7 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
     const QDate today = QDate::currentDate();
     const bool belongsToCurrentView =
         (m_currentListId == t.listId) ||
-        (m_currentListId == QLatin1String("special-tasks") && t.listId == QLatin1String("default-tasks")) ||
+        (m_currentListId == QLatin1String("special-tasks") && t.listId == QLatin1String(TaskList::kInboxListId)) ||
         (m_currentListId == QLatin1String("special-myday") && (t.isMyDay || t.dueDate == today || (t.reminderAt.isValid() && t.reminderAt.date() == today))) ||
         (m_currentListId == QLatin1String("special-schedule") && t.dueDate.isValid());
 

@@ -106,8 +106,8 @@ Rectangle {
 
             delegate: Item {
                 id: listDelegateItem
-                // Filter out special lists so they only appear in Section 1
-                visible: !model.isSpecial && model.id !== "default-tasks"
+                // Filter out special lists and Inbox so they only appear in Section 1
+                visible: !model.isSpecial && model.id !== "00000000-0000-4000-8000-000000000001"
                 width: userListsView.width
                 height: visible ? 34 : 0
 

@@ -5,14 +5,20 @@
 #include <QMetaType>
 
 struct TaskList {
-    QString  id;
-    QString  displayName;
-    bool     isSpecial   = false;
-    int      sortOrder   = 0;
-    QString  remoteId;
-    QDateTime syncedAt;
-    
-    bool isSynced() const { return !remoteId.isEmpty(); }
+    static constexpr const char *kInboxListId = "00000000-0000-4000-8000-000000000001";
+
+    QString   id;
+    QString   displayName;
+    bool      isSpecial      = false;
+    int       sortOrder      = 0;
+    QDateTime createdAt;
+    QDateTime updatedAt;
+    qint64    hlcTsMs        = 0;
+    qint32    hlcCounter     = 0;
+    QString   originDeviceId;
+    QString   hlc;
+    QDateTime deletedAt;
+    qint64    localSeq       = 0;
 };
 
 struct OmaDoListEntry {

@@ -182,11 +182,12 @@ private slots:
         QCOMPARE(created.importance, QStringLiteral("high"));
         QCOMPARE(created.isMyDay, true);
 
-        // 3. SnoozeTask
+        // 3. SnoozeTask (invariante v3: solo actualiza snoozedUntil sin alterar dueAt ni reminderAt)
         bool snoozeOk = m_daemon->SnoozeTask(taskId, 30);
         QVERIFY(snoozeOk);
         Task snoozed = m_repo->fetchTaskById(taskId).result();
-        QVERIFY(snoozed.reminderAt > QDateTime::currentDateTime().addSecs(20 * 60));
+        QVERIFY(snoozed.snoozedUntil > QDateTime::currentDateTimeUtc().addSecs(20 * 60));
+        QCOMPARE(snoozed.dueAt, created.dueAt);
 
         // 4. GetOverdueTasks & RescheduleTaskForMyDay
         // Marcar tarea vencida

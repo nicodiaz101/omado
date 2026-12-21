@@ -21,6 +21,7 @@ endif()
 add_library(omado_lib STATIC
     src/core/ThemeReader.cpp
     src/core/Database.cpp
+    src/core/HybridLogicalClock.cpp
     src/core/NotificationService.cpp
     src/core/ReminderService.cpp
     src/core/DaemonService.cpp

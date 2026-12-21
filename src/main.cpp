@@ -199,6 +199,10 @@ int main(int argc, char *argv[])
         KeychainStore keychain;
         if (!QStandardPaths::isTestModeEnabled()) {
             keychain.purgeLegacyMicrosoftCredentials();
+            const QString pendingPriv = db.takePendingIdentityPrivKeyBase64Url();
+            if (!pendingPriv.isEmpty()) {
+                keychain.writeKey(QLatin1String(KeychainStore::kKeyDeviceIdentityPrivKey), pendingPriv);
+            }
         }
         SyncEngine syncEngine(&repo, true);
 
@@ -268,6 +272,13 @@ int main(int argc, char *argv[])
     if (!db->initialize()) {
         qWarning() << "No se pudo inicializar la base de datos";
         return 1;
+    }
+    if (!QStandardPaths::isTestModeEnabled()) {
+        const QString pendingPriv = db->takePendingIdentityPrivKeyBase64Url();
+        if (!pendingPriv.isEmpty()) {
+            auto *keychain = new KeychainStore(&app);
+            keychain->writeKey(QLatin1String(KeychainStore::kKeyDeviceIdentityPrivKey), pendingPriv);
+        }
     }
 
     LocalRepository *repo = new LocalRepository(&app);

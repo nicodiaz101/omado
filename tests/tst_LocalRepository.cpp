@@ -1,6 +1,11 @@
 #include <QtTest>
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QStandardPaths>
+#include <QUuid>
 #include "core/Database.h"
+#include "core/HybridLogicalClock.h"
 #include "models/LocalRepository.h"
 
 class tst_LocalRepository : public QObject {
@@ -13,6 +18,8 @@ private:
 private slots:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
+        const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        QDir(dataDir).removeRecursively();
         m_db = new Database(this);
         QVERIFY(m_db->initialize());
         m_repo = new LocalRepository(this);
@@ -23,377 +30,325 @@ private slots:
         delete m_db;
     }
 
-    void testListCrud() {
-        // 1. Create list
-        auto createFuture = m_repo->createList("Proyectos Omarchy");
-        TaskList created = createFuture.result();
+    void testListCrudAndSoftDelete() {
+        TaskList created = m_repo->createList(QStringLiteral("Proyectos Omarchy")).result();
         QVERIFY(!created.id.isEmpty());
-        QCOMPARE(created.displayName, QStringLiteral("Proyectos Omarchy"));
+        QVERIFY(!created.hlc.isEmpty());
+        QVERIFY(created.localSeq > 0);
 
-        // 2. Fetch lists
-        auto fetchFuture = m_repo->fetchLists();
-        QList<TaskList> lists = fetchFuture.result();
-        bool found = false;
+        created.displayName = QStringLiteral("Proyectos Omarchy Editado");
+        QVERIFY(m_repo->updateList(created).result());
+
+        QVERIFY(m_repo->deleteList(created.id).result());
+        const QList<TaskList> lists = m_repo->fetchLists().result();
         for (const TaskList &l : lists) {
-            if (l.id == created.id) {
-                found = true;
-                break;
+            QVERIFY(l.id != created.id);
+        }
+    }
+
+    void testSnoozedUntilNeverMutatesDueAtOrReminders() {
+        TaskList list = m_repo->createList(QStringLiteral("Lista Snooze Invariant")).result();
+        const QDateTime dueUtc = QDateTime::currentDateTimeUtc().addSecs(7200);
+
+        Task t;
+        t.listId = list.id;
+        t.title = QStringLiteral("Revisar contrato P2P");
+        t.dueAt = dueUtc.toString(Qt::ISODateWithMs);
+        t.dueHasTime = true;
+        Task created = m_repo->createTask(t).result();
+        QVERIFY(!created.id.isEmpty());
+
+        TaskReminder r1;
+        r1.taskId = created.id;
+        r1.reminderType = QStringLiteral("offset");
+        r1.offsetMinutes = 30;
+        TaskReminder rem1 = m_repo->addReminder(r1).result();
+
+        TaskReminder r2;
+        r2.taskId = created.id;
+        r2.reminderType = QStringLiteral("offset");
+        r2.offsetMinutes = 10;
+        TaskReminder rem2 = m_repo->addReminder(r2).result();
+
+        const QString originalDueAt = created.dueAt;
+        const QDateTime snoozeTarget = QDateTime::currentDateTimeUtc().addSecs(1800);
+        QVERIFY(m_repo->setTaskSnoozedUntil(created.id, snoozeTarget).result());
+
+        Task after = m_repo->fetchTaskById(created.id).result();
+        QCOMPARE(after.dueAt, originalDueAt);
+        QCOMPARE(after.dueHasTime, true);
+        QCOMPARE(after.snoozedUntil.toMSecsSinceEpoch(), snoozeTarget.toMSecsSinceEpoch());
+        QCOMPARE(after.reminders.size(), 2);
+        QCOMPARE(after.reminders[0].id, rem1.id);
+        QCOMPARE(after.reminders[0].offsetMinutes, 30);
+        QCOMPARE(after.reminders[1].id, rem2.id);
+        QCOMPARE(after.reminders[1].offsetMinutes, 10);
+
+        // Limpiar snooze vuelve a NULL sin tocar dueAt
+        QVERIFY(m_repo->setTaskSnoozedUntil(created.id, QDateTime()).result());
+        Task cleared = m_repo->fetchTaskById(created.id).result();
+        QVERIFY(!cleared.snoozedUntil.isValid());
+        QCOMPARE(cleared.dueAt, originalDueAt);
+
+        m_repo->deleteList(list.id).result();
+    }
+
+    void testSoftDeleteCascadeAndNonResurrection() {
+        TaskList list = m_repo->createList(QStringLiteral("Lista Cascada")).result();
+        Task t;
+        t.listId = list.id;
+        t.title = QStringLiteral("Tarea con hijos");
+        Task created = m_repo->createTask(t).result();
+        TaskStep step = m_repo->addStep(created.id, QStringLiteral("Paso 1")).result();
+
+        TaskReminder rem;
+        rem.taskId = created.id;
+        rem.reminderType = QStringLiteral("offset");
+        rem.offsetMinutes = 15;
+        TaskReminder createdRem = m_repo->addReminder(rem).result();
+        QVERIFY(!step.id.isEmpty());
+        QVERIFY(!createdRem.id.isEmpty());
+
+        // Borrado suave de tarea
+        QVERIFY(m_repo->deleteTask(created.id).result());
+        QVERIFY(m_repo->fetchTaskById(created.id).result().id.isEmpty());
+        QVERIFY(m_repo->fetchStepsForTask(created.id).result().isEmpty());
+        QVERIFY(m_repo->fetchRemindersForTask(created.id).result().isEmpty());
+
+        // Intentar resucitar la tarea con un delta más antiguo (HLC <= tombstone) -> NO-OP
+        QJsonObject staleTask;
+        staleTask.insert(QStringLiteral("id"), created.id);
+        staleTask.insert(QStringLiteral("list_id"), list.id);
+        staleTask.insert(QStringLiteral("title"), QStringLiteral("Intento de resurreccion"));
+        staleTask.insert(QStringLiteral("body"), QString());
+        staleTask.insert(QStringLiteral("is_completed"), false);
+        staleTask.insert(QStringLiteral("is_my_day"), false);
+        staleTask.insert(QStringLiteral("importance"), QStringLiteral("normal"));
+        staleTask.insert(QStringLiteral("due_has_time"), false);
+        staleTask.insert(QStringLiteral("recurrence"), QStringLiteral("none"));
+        staleTask.insert(QStringLiteral("sort_order"), 0);
+        staleTask.insert(QStringLiteral("created_at"), QStringLiteral("2026-01-01T00:00:00.000Z"));
+        staleTask.insert(QStringLiteral("updated_at"), QStringLiteral("2026-01-01T00:00:00.000Z"));
+        staleTask.insert(QStringLiteral("hlc_ts_ms"), created.hlcTsMs);
+        staleTask.insert(QStringLiteral("hlc_counter"), created.hlcCounter);
+        staleTask.insert(QStringLiteral("origin_device_id"), created.originDeviceId);
+        staleTask.insert(QStringLiteral("hlc"), created.hlc);
+        staleTask.insert(QStringLiteral("deleted_at"), QJsonValue(QJsonValue::Null));
+
+        QJsonObject batch;
+        batch.insert(QStringLiteral("collections"), QJsonObject{{QStringLiteral("tasks"), QJsonArray{staleTask}}});
+        MergeBatchResult res = m_repo->applySyncDeltaBatch(batch).result();
+        QVERIFY(res.error.isEmpty());
+        QCOMPARE(res.appliedCount, 0);
+        QCOMPARE(res.skippedCount, 1);
+        QVERIFY(m_repo->fetchTaskById(created.id).result().id.isEmpty());
+
+        m_repo->deleteList(list.id).result();
+    }
+
+    void testTransitiveDeltaPropagationAndLwwMerge() {
+        const QString peerA = QStringLiteral("11111111-1111-4111-8111-111111111111");
+        const qint64 nowMs = HybridLogicalClock::currentUtcEpochMs();
+        const QString taskId = QUuid::createUuid().toString(QUuid::WithoutBraces).toLower();
+        const qint64 initialSeq = m_repo->fetchLocalDevice().result().nextLocalSeq;
+
+        // Nodo B recibe una tarea originada en Nodo A con HLC más viejo que el reloj local pero nueva para B
+        const qint64 pastTs = nowMs - 600'000;
+        const QString hlcOld = HybridLogicalClock::format(pastTs, 0, peerA);
+        QJsonObject incTask{
+            {QStringLiteral("id"), taskId},
+            {QStringLiteral("list_id"), QString::fromLatin1(TaskList::kInboxListId)},
+            {QStringLiteral("title"), QStringLiteral("Desde A offline")},
+            {QStringLiteral("body"), QString()},
+            {QStringLiteral("is_completed"), false},
+            {QStringLiteral("is_my_day"), false},
+            {QStringLiteral("importance"), QStringLiteral("normal")},
+            {QStringLiteral("due_has_time"), false},
+            {QStringLiteral("recurrence"), QStringLiteral("none")},
+            {QStringLiteral("sort_order"), 0},
+            {QStringLiteral("created_at"), QStringLiteral("2026-12-20T10:00:00.000Z")},
+            {QStringLiteral("updated_at"), QStringLiteral("2026-12-20T10:00:00.000Z")},
+            {QStringLiteral("hlc_ts_ms"), pastTs},
+            {QStringLiteral("hlc_counter"), 0},
+            {QStringLiteral("origin_device_id"), peerA},
+            {QStringLiteral("hlc"), hlcOld},
+            {QStringLiteral("deleted_at"), QJsonValue(QJsonValue::Null)}
+        };
+
+        QJsonObject batch1{{QStringLiteral("collections"), QJsonObject{{QStringLiteral("tasks"), QJsonArray{incTask}}}}};
+        MergeBatchResult m1 = m_repo->applySyncDeltaBatch(batch1).result();
+        QVERIFY(m1.error.isEmpty());
+        QCOMPARE(m1.appliedCount, 1);
+
+        // Re-aplicar exactamente el mismo delta debe ser idempotente (no incrementa local_seq)
+        const qint64 seqAfterFirst = m_repo->fetchLocalDevice().result().nextLocalSeq;
+        MergeBatchResult mDup = m_repo->applySyncDeltaBatch(batch1).result();
+        QCOMPARE(mDup.appliedCount, 0);
+        QCOMPARE(mDup.skippedCount, 1);
+        QCOMPARE(m_repo->fetchLocalDevice().result().nextLocalSeq, seqAfterFirst);
+
+        // Nodo C pide deltas desde initialSeq - 1 -> DEBE recibir la tarea de A aunque su HLC sea pasado
+        DeltaBatchResult deltaForC = m_repo->fetchDeltasSinceSeq(initialSeq - 1, {QStringLiteral("tasks")}).result();
+        QVERIFY(deltaForC.recordCount >= 1);
+        bool foundForC = false;
+        for (const auto &v : deltaForC.batchJson.value(QStringLiteral("collections")).toObject().value(QStringLiteral("tasks")).toArray()) {
+            if (v.toObject().value(QStringLiteral("id")).toString() == taskId) {
+                foundForC = true;
+                QCOMPARE(v.toObject().value(QStringLiteral("origin_device_id")).toString(), peerA);
             }
         }
-        QVERIFY(found);
+        QVERIFY(foundForC);
 
-        // 3. Update list
-        created.displayName = "Proyectos Omarchy Editado";
-        auto updateFuture = m_repo->updateList(created);
-        QVERIFY(updateFuture.result());
+        // Edición con HLC mayor gana LWW
+        const qint64 newerTs = pastTs + 1000;
+        incTask.insert(QStringLiteral("title"), QStringLiteral("Editado LWW"));
+        incTask.insert(QStringLiteral("hlc_ts_ms"), newerTs);
+        incTask.insert(QStringLiteral("hlc"), HybridLogicalClock::format(newerTs, 0, peerA));
+        QJsonObject batch2{{QStringLiteral("collections"), QJsonObject{{QStringLiteral("tasks"), QJsonArray{incTask}}}}};
+        MergeBatchResult m2 = m_repo->applySyncDeltaBatch(batch2).result();
+        QCOMPARE(m2.appliedCount, 1);
+        QCOMPARE(m_repo->fetchTaskById(taskId).result().title, QStringLiteral("Editado LWW"));
 
-        // 4. Delete list
-        auto deleteFuture = m_repo->deleteList(created.id);
-        QVERIFY(deleteFuture.result());
+        m_repo->deleteTask(taskId).result();
     }
 
-    void testTaskCrudAndToggle() {
-        // Crear lista de prueba
-        TaskList list = m_repo->createList("Lista de Tareas Test").result();
+    void testCalendarEventDedupAndSettings() {
+        const QString dev = m_repo->fetchLocalDevice().result().deviceId;
+        const qint64 nowMs = HybridLogicalClock::currentUtcEpochMs();
 
-        // 1. Create task
-        Task t;
-        t.listId = list.id;
-        t.title = "Completar Hito 2 de OmaDo";
-        t.body = "Detalles de implementación";
-        t.isCompleted = false;
-        t.isMyDay = true;
-        t.importance = "high";
-        t.dueDate = QDate::currentDate();
-        t.reminderAt = QDateTime::currentDateTime().addSecs(3600);
+        CalendarEvent ev1;
+        ev1.id = QStringLiteral("a9d8c7b6-5432-510f-9a8b-7c6d5e4f3a2b");
+        ev1.dedupKey = QStringLiteral("3b9e8a1c4f02d7e6a5b4c3d2e1f0987654321fedcba9876543210abcdef12345");
+        ev1.sourceAccountHash = QStringLiteral("8c1f4a209d7e3b11");
+        ev1.calendarName = QStringLiteral("Personal");
+        ev1.title = QStringLiteral("Cena");
+        ev1.startAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+        ev1.endAt = QDateTime::currentDateTimeUtc().addSecs(3600).toString(Qt::ISODateWithMs);
+        ev1.hlcTsMs = nowMs;
+        ev1.hlcCounter = 0;
+        ev1.originDeviceId = dev;
+        ev1.hlc = HybridLogicalClock::format(nowMs, 0, dev);
+        m_repo->upsertCalendarEvent(ev1).result();
 
-        Task createdTask = m_repo->createTask(t).result();
-        QVERIFY(!createdTask.id.isEmpty());
-        QCOMPARE(createdTask.title, QStringLiteral("Completar Hito 2 de OmaDo"));
-        QCOMPARE(createdTask.isCompleted, false);
-        QCOMPARE(createdTask.reminded, false);
+        // Segundo evento desde tablet con MISMO dedup_key -> actualiza en vez de duplicar
+        CalendarEvent ev2 = ev1;
+        ev2.title = QStringLiteral("Cena (Actualizada)");
+        ev2.hlcTsMs = nowMs + 100;
+        ev2.hlc = HybridLogicalClock::format(nowMs + 100, 0, dev);
+        m_repo->upsertCalendarEvent(ev2).result();
 
-        // 2. Fetch task by id
-        Task fetched = m_repo->fetchTaskById(createdTask.id).result();
-        QCOMPARE(fetched.id, createdTask.id);
-        QCOMPARE(fetched.title, createdTask.title);
+        const auto events = m_repo->fetchCalendarEvents(
+            QDateTime::currentDateTimeUtc().addDays(-1),
+            QDateTime::currentDateTimeUtc().addDays(1)).result();
+        QCOMPARE(events.size(), 1);
+        QCOMPARE(events.first().title, QStringLiteral("Cena (Actualizada)"));
 
-        // 3. Toggle task
-        bool toggled = m_repo->toggleTask(createdTask.id, true).result();
-        QVERIFY(toggled);
-
-        Task toggledTask = m_repo->fetchTaskById(createdTask.id).result();
-        QCOMPARE(toggledTask.isCompleted, true);
-
-        // 4. Update task
-        toggledTask.title = "Título modificado";
-        bool updated = m_repo->updateTask(toggledTask).result();
-        QVERIFY(updated);
-
-        Task updatedTask = m_repo->fetchTaskById(createdTask.id).result();
-        QCOMPARE(updatedTask.title, QStringLiteral("Título modificado"));
-
-        // 5. Delete task
-        bool deleted = m_repo->deleteTask(createdTask.id).result();
-        QVERIFY(deleted);
-
-        // Limpiar lista
-        m_repo->deleteList(list.id).result();
+        // local_settings round-trip
+        QVERIFY(m_repo->setSetting(QStringLiteral("planning_morning_enabled"), QStringLiteral("true")).result());
+        QCOMPARE(m_repo->getSetting(QStringLiteral("planning_morning_enabled")).result(), QStringLiteral("true"));
+        QCOMPARE(m_repo->getSetting(QStringLiteral("missing_key"), QStringLiteral("fallback")).result(), QStringLiteral("fallback"));
     }
 
-    void testTaskSteps() {
-        TaskList list = m_repo->createList("Lista Steps").result();
-        Task t;
-        t.listId = list.id;
-        t.title = "Tarea con Subtareas";
-        Task createdTask = m_repo->createTask(t).result();
+    void testTombstoneCompactionRespectsPeerWatermarkAnd180Days() {
+        const QString dev = m_repo->fetchLocalDevice().result().deviceId;
+        const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
 
-        // 1. Add step
-        TaskStep step = m_repo->addStep(createdTask.id, "Paso 1").result();
-        QVERIFY(!step.id.isEmpty());
-        QCOMPARE(step.title, QStringLiteral("Paso 1"));
+        // Crear par activo con peer_ack_hlc bajo
+        MeshPeerInfo peer;
+        peer.deviceId = QStringLiteral("22222222-2222-4222-8222-222222222222");
+        peer.meshGroupId = QStringLiteral("00112233445566778899aabbccddeeff");
+        peer.deviceName = QStringLiteral("Android Phone");
+        peer.deviceType = QStringLiteral("android_phone");
+        peer.identityPubKey = QStringLiteral("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        peer.lastSeenAt = nowUtc;
+        peer.peerAckHlc = HybridLogicalClock::format(nowUtc.addDays(-100).toMSecsSinceEpoch(), 0, dev);
+        QVERIFY(m_repo->upsertMeshPeer(peer).result());
 
-        // 2. Update step
-        step.title = "Paso 1 modificado";
-        step.isCompleted = true;
-        bool stepUpdated = m_repo->updateStep(step).result();
-        QVERIFY(stepUpdated);
+        // Tombstone de 40 días con HLC > peer_ack_hlc -> NO debe purgarse
+        const QString id40 = QUuid::createUuid().toString(QUuid::WithoutBraces).toLower();
+        const qint64 ts40 = nowUtc.addDays(-40).toMSecsSinceEpoch();
+        // Tombstone de 200 días -> SÍ debe purgarse (techo 180 días)
+        const QString id200 = QUuid::createUuid().toString(QUuid::WithoutBraces).toLower();
+        const qint64 ts200 = nowUtc.addDays(-200).toMSecsSinceEpoch();
 
-        // 3. Delete step
-        bool stepDeleted = m_repo->deleteStep(step.id).result();
-        QVERIFY(stepDeleted);
+        auto makeTombstone = [&](const QString &id, const QDateTime &delDt, qint64 ts) {
+            return QJsonObject{
+                {QStringLiteral("id"), id},
+                {QStringLiteral("list_id"), QString::fromLatin1(TaskList::kInboxListId)},
+                {QStringLiteral("title"), QStringLiteral("Deleted")},
+                {QStringLiteral("body"), QString()},
+                {QStringLiteral("is_completed"), false},
+                {QStringLiteral("is_my_day"), false},
+                {QStringLiteral("importance"), QStringLiteral("normal")},
+                {QStringLiteral("due_has_time"), false},
+                {QStringLiteral("recurrence"), QStringLiteral("none")},
+                {QStringLiteral("sort_order"), 0},
+                {QStringLiteral("created_at"), delDt.toString(Qt::ISODateWithMs)},
+                {QStringLiteral("updated_at"), delDt.toString(Qt::ISODateWithMs)},
+                {QStringLiteral("hlc_ts_ms"), ts},
+                {QStringLiteral("hlc_counter"), 0},
+                {QStringLiteral("origin_device_id"), dev},
+                {QStringLiteral("hlc"), HybridLogicalClock::format(ts, 0, dev)},
+                {QStringLiteral("deleted_at"), delDt.toString(Qt::ISODateWithMs)}
+            };
+        };
 
-        // Limpieza
-        m_repo->deleteTask(createdTask.id).result();
-        m_repo->deleteList(list.id).result();
+        QJsonObject batch{{QStringLiteral("collections"), QJsonObject{
+            {QStringLiteral("tasks"), QJsonArray{
+                makeTombstone(id40, nowUtc.addDays(-40), ts40),
+                makeTombstone(id200, nowUtc.addDays(-200), ts200)
+            }}
+        }}};
+        QVERIFY(m_repo->applySyncDeltaBatch(batch).result().error.isEmpty());
+
+        CompactionResult gc = m_repo->compactTombstones(nowUtc).result();
+        QCOMPARE(gc.purgedTasks, 1);
+        QCOMPARE(gc.minRetainedTombstoneHlc, HybridLogicalClock::format(ts200, 0, dev));
     }
 
-    void testPendingCountsAndReminders() {
-        TaskList list = m_repo->createList("Lista Reminders").result();
+    void testPendingRemindersAndMyDay() {
+        TaskList list = m_repo->createList(QStringLiteral("Lista Reminders V3")).result();
 
         Task t1;
         t1.listId = list.id;
-        t1.title = "Tarea Pasada";
-        t1.reminderAt = QDateTime::currentDateTime().addSecs(-60); // En el pasado
-        t1.isCompleted = false;
-        t1.reminded = false;
+        t1.title = QStringLiteral("Tarea Pasada");
+        t1.reminderAt = QDateTime::currentDateTime().addSecs(-60);
         Task createdT1 = m_repo->createTask(t1).result();
 
-        // Verificar conteos
-        int pending = m_repo->getPendingCount(list.id).result();
-        QVERIFY(pending >= 1);
-
-        // Verificar pending reminders
-        QList<Task> reminders = m_repo->getPendingReminders().result();
-        bool foundT1 = false;
-        for (const Task &r : reminders) {
-            if (r.id == createdT1.id) {
-                foundT1 = true;
-                break;
-            }
-        }
-        QVERIFY(foundT1);
-
-        // Marcar reminded
-        bool markOk = m_repo->markReminded(createdT1.id, true).result();
-        QVERIFY(markOk);
-
-        // Ya no debe figurar en pending reminders
-        QList<Task> remindersAfter = m_repo->getPendingReminders().result();
-        bool foundAfter = false;
-        for (const Task &r : remindersAfter) {
-            if (r.id == createdT1.id) {
-                foundAfter = true;
-                break;
-            }
-        }
-        QVERIFY(!foundAfter);
-
-        // Limpieza
-        m_repo->deleteTask(createdT1.id).result();
-        m_repo->deleteList(list.id).result();
-    }
-
-    void testSyncTrackingAndDirtyCheck() {
-        TaskList list = m_repo->createList("Lista Sync Test").result();
-
-        // 1. Crear tarea local y simular que se sincronizó con Graph
-        Task t;
-        t.listId = list.id;
-        t.title = "Tarea para Sincronizar";
-        t.isCompleted = false;
-        Task created = m_repo->createTask(t).result();
-        QVERIFY(!created.id.isEmpty());
-
-        QString testRemoteId = QStringLiteral("graph-task-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
-        bool linked = m_repo->updateTaskRemoteId(created.id, testRemoteId).result();
-        QVERIFY(linked);
-
-        Task synced = m_repo->fetchTaskById(created.id).result();
-        QCOMPARE(synced.remoteId, testRemoteId);
-        QVERIFY(synced.syncedAt.isValid());
-        QVERIFY(synced.updatedAt.isValid());
-
-        // 2. Modificar la tarea localmente (marcar completada)
-        QThread::msleep(50);
-        bool toggled = m_repo->toggleTask(created.id, true).result();
-        QVERIFY(toggled);
-
-        Task dirtyTask = m_repo->fetchTaskById(created.id).result();
-        QCOMPARE(dirtyTask.isCompleted, true);
-        QVERIFY(dirtyTask.updatedAt > dirtyTask.syncedAt);
-
-        // 3. Simular que Graph aún la tiene sin completar y el daemon hace upsertRemoteTask
-        Task staleRemoteTask;
-        staleRemoteTask.remoteId = testRemoteId;
-        staleRemoteTask.title = "Tarea para Sincronizar";
-        staleRemoteTask.isCompleted = false;
-
-        Task preserved = m_repo->upsertRemoteTask(list.id, staleRemoteTask).result();
-        QCOMPARE(preserved.isCompleted, true); // No debe ser pisada
-
-        Task checkDb = m_repo->fetchTaskById(created.id).result();
-        QCOMPARE(checkDb.isCompleted, true); // Sigue completada en la base de datos
-
-        // 4. Marcar como sincronizada
-        bool marked = m_repo->markTaskSynced(created.id).result();
-        QVERIFY(marked);
-
-        // 5. Eliminar tarea localmente y comprobar que se guarda en deleted_tasks
-        bool deleted = m_repo->deleteTask(created.id).result();
-        QVERIFY(deleted);
-
-        QList<LocalRepository::DeletedTaskRecord> deletedRecords = m_repo->fetchDeletedTasks().result();
-        bool foundDel = false;
-        for (const auto &d : deletedRecords) {
-            if (d.remoteId == testRemoteId) {
-                foundDel = true;
-                m_repo->removeDeletedTaskRecord(d.id).result();
-                break;
-            }
-        }
-        QVERIFY(foundDel);
-
-        // Limpieza
-        m_repo->deleteList(list.id).result();
-    }
-
-    void testRemindedStatePreservedOnSync() {
-        TaskList list = m_repo->createList("Lista Reminded Test").result();
-
-        Task t;
-        t.listId = list.id;
-        t.title = "Tarea con Recordatorio";
-        t.reminderAt = QDateTime::currentDateTime().addSecs(-60); // 1 minuto en el pasado
-        Task created = m_repo->createTask(t).result();
-
-        QString testRemoteId = QStringLiteral("graph-reminder-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
-        m_repo->updateTaskRemoteId(created.id, testRemoteId).result();
-
-        // Marcar como recordada
-        m_repo->markReminded(created.id, true).result();
-        Task remindedTask = m_repo->fetchTaskById(created.id).result();
-        QCOMPARE(remindedTask.reminded, true);
-
-        // Simular ciclo de sincronización desde Graph (Graph no envía el campo reminded)
-        Task remoteTask;
-        remoteTask.remoteId = testRemoteId;
-        remoteTask.title = "Tarea con Recordatorio";
-        remoteTask.reminderAt = t.reminderAt;
-        remoteTask.reminded = false; // Como viene de Graph
-
-        Task synced = m_repo->upsertRemoteTask(list.id, remoteTask).result();
-        QCOMPARE(synced.reminded, true); // Debe preservar reminded = true
-
-        Task checkDb = m_repo->fetchTaskById(created.id).result();
-        QCOMPARE(checkDb.reminded, true); // En la base de datos debe seguir reminded = true
-
-        // Limpieza
-        m_repo->deleteTask(created.id).result();
-        m_repo->deleteList(list.id).result();
-    }
-
-    void testFetchMyDayWithReminders() {
-        TaskList list = m_repo->createList("Lista MyDay Reminders").result();
-
-        // 1. Tarea con recordatorio para hoy pero is_my_day = false y sin due_date
-        Task tToday;
-        tToday.listId = list.id;
-        tToday.title = "Tarea recordatorio hoy";
-        tToday.isMyDay = false;
-        tToday.reminderAt = QDateTime(QDate::currentDate(), QTime(15, 30));
-        Task createdToday = m_repo->createTask(tToday).result();
-
-        // 2. Tarea con recordatorio para mañana y is_my_day = false y sin due_date
-        Task tTomorrow;
-        tTomorrow.listId = list.id;
-        tTomorrow.title = "Tarea recordatorio manana";
-        tTomorrow.isMyDay = false;
-        tTomorrow.reminderAt = QDateTime(QDate::currentDate().addDays(1), QTime(10, 0));
-        Task createdTomorrow = m_repo->createTask(tTomorrow).result();
-
-        // 3. Obtener My Day tasks
-        QList<Task> myDayTasks = m_repo->fetchMyDayTasks().result();
-        bool foundToday = false;
-        bool foundTomorrow = false;
-        for (const Task &t : myDayTasks) {
-            if (t.id == createdToday.id) foundToday = true;
-            if (t.id == createdTomorrow.id) foundTomorrow = true;
-        }
-
-        QVERIFY(foundToday);
-        QVERIFY(!foundTomorrow);
-
-        // Limpieza
-        m_repo->deleteTask(createdToday.id).result();
-        m_repo->deleteTask(createdTomorrow.id).result();
-        m_repo->deleteList(list.id).result();
-    }
-
-    void testSnoozeAndRescheduleOverdue() {
-        TaskList list = m_repo->createList("Overdue List").result();
-
-        // 1. Crear tarea vencida
-        Task overdueTask;
-        overdueTask.listId = list.id;
-        overdueTask.title = "Tarea vencida ayer";
-        overdueTask.dueDate = QDate::currentDate().addDays(-1);
-        overdueTask.reminderAt = QDateTime::currentDateTime().addDays(-1);
-        overdueTask.isCompleted = false;
-        overdueTask.reminded = true;
-
-        Task created = m_repo->createTask(overdueTask).result();
-        QVERIFY(!created.id.isEmpty());
-
-        // Verificar fetchOverdueTasks
-        QList<Task> overdueList = m_repo->fetchOverdueTasks().result();
         bool found = false;
-        for (const Task &t : overdueList) {
-            if (t.id == created.id) found = true;
+        for (const Task &r : m_repo->getPendingReminders().result()) {
+            if (r.id == createdT1.id) found = true;
         }
         QVERIFY(found);
 
-        // Probar snoozeTaskReminder
-        bool snoozeOk = m_repo->snoozeTaskReminder(created.id, 20).result();
-        QVERIFY(snoozeOk);
-        Task snoozed = m_repo->fetchTaskById(created.id).result();
-        QCOMPARE(snoozed.reminded, false);
-        QVERIFY(snoozed.reminderAt > QDateTime::currentDateTime().addSecs(15 * 60));
-
-        // Probar rescheduleTaskForMyDay
-        bool reschedOk = m_repo->rescheduleTaskForMyDay(created.id).result();
-        QVERIFY(reschedOk);
-        Task rescheduled = m_repo->fetchTaskById(created.id).result();
-        QCOMPARE(rescheduled.isMyDay, true);
-        QCOMPARE(rescheduled.dueDate, QDate::currentDate());
-        QCOMPARE(rescheduled.reminded, false);
-
-        // Limpieza
-        m_repo->deleteTask(created.id).result();
-        m_repo->deleteList(list.id).result();
-    }
-
-    void testSubtaskRemoteSync() {
-        TaskList list = m_repo->createList("Lista Subtask Sync").result();
-        m_repo->updateListRemoteId(list.id, "remote-list-xyz").result();
-
-        Task t;
-        t.listId = list.id;
-        t.title = "Tarea Sync Steps";
-        Task createdTask = m_repo->createTask(t).result();
-        m_repo->updateTaskRemoteId(createdTask.id, "remote-task-123").result();
-
-        // 1. Upsert remote step
-        TaskStep rStep;
-        rStep.remoteId = "remote-step-abc";
-        rStep.title = "Paso Remoto Inicial";
-        rStep.isCompleted = false;
-        TaskStep upserted = m_repo->upsertRemoteStep(createdTask.id, rStep).result();
-        QCOMPARE(upserted.remoteId, QStringLiteral("remote-step-abc"));
-        QCOMPARE(upserted.title, QStringLiteral("Paso Remoto Inicial"));
-
-        // 2. Fetch steps for task
-        QList<TaskStep> steps = m_repo->fetchStepsForTask(createdTask.id).result();
-        QCOMPARE(steps.size(), 1);
-        QCOMPARE(steps[0].remoteId, QStringLiteral("remote-step-abc"));
-
-        // 3. Delete step with tracking
-        bool delOk = m_repo->deleteStep(upserted.id, true).result();
-        QVERIFY(delOk);
-
-        // 4. Verify deleted steps
-        auto delSteps = m_repo->fetchDeletedSteps().result();
-        bool foundDel = false;
-        for (const auto &ds : delSteps) {
-            if (ds.remoteId == "remote-step-abc") {
-                foundDel = true;
-                m_repo->removeDeletedStepRecord(ds.id).result();
-                break;
-            }
+        QVERIFY(m_repo->markReminded(createdT1.id, true).result());
+        bool foundAfter = false;
+        for (const Task &r : m_repo->getPendingReminders().result()) {
+            if (r.id == createdT1.id) foundAfter = true;
         }
-        QVERIFY(foundDel);
+        QVERIFY(!foundAfter);
 
-        m_repo->deleteTask(createdTask.id, false).result();
+        // MyDay con recordatorio de hoy vs mañana
+        Task tToday;
+        tToday.listId = list.id;
+        tToday.title = QStringLiteral("Recordatorio hoy");
+        tToday.reminderAt = QDateTime(QDate::currentDate(), QTime(15, 30));
+        Task cToday = m_repo->createTask(tToday).result();
+
+        Task tTomorrow;
+        tTomorrow.listId = list.id;
+        tTomorrow.title = QStringLiteral("Recordatorio mañana");
+        tTomorrow.reminderAt = QDateTime(QDate::currentDate().addDays(1), QTime(10, 0));
+        Task cTomorrow = m_repo->createTask(tTomorrow).result();
+
+        bool hasToday = false, hasTomorrow = false;
+        for (const Task &t : m_repo->fetchMyDayTasks().result()) {
+            if (t.id == cToday.id) hasToday = true;
+            if (t.id == cTomorrow.id) hasTomorrow = true;
+        }
+        QVERIFY(hasToday);
+        QVERIFY(!hasTomorrow);
+
         m_repo->deleteList(list.id).result();
     }
 };

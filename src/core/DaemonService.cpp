@@ -184,7 +184,7 @@ QString DaemonService::CreateTaskFromNaturalText(const QString &rawInput, bool a
     auto parsed = TaskInputParser::parse(rawInput.left(1024));
 
     // Determinar la lista destino
-    QString targetListId = QStringLiteral("default-tasks");
+    QString targetListId = QString::fromLatin1(TaskList::kInboxListId);
     if (parsed.hasTargetList && !parsed.targetListName.isEmpty()) {
         auto lists = m_repository->fetchLists().result();
         bool found = false;
@@ -203,7 +203,7 @@ QString DaemonService::CreateTaskFromNaturalText(const QString &rawInput, bool a
         if (!found) {
             qInfo() << "[DaemonService] Lista destino no encontrada:" << parsed.targetListName << "usando lista por defecto";
             for (const auto &l : lists) {
-                if (l.id == QLatin1String("default-tasks")) {
+                if (l.id == QLatin1String(TaskList::kInboxListId)) {
                     targetListId = l.id;
                     found = true;
                     break;

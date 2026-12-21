@@ -203,7 +203,7 @@ QString TaskListModel::getListName(const QString &id) const {
 void TaskListModel::deleteList(const QString &id) {
     if (!m_repo || id.isEmpty()) return;
     for (int i = 0; i < m_lists.count(); ++i) {
-        if (m_lists[i].id == id && !m_lists[i].isSpecial && m_lists[i].id != QLatin1String("default-tasks")) {
+        if (m_lists[i].id == id && !m_lists[i].isSpecial && m_lists[i].id != QLatin1String(TaskList::kInboxListId)) {
             beginRemoveRows(QModelIndex(), i, i);
             m_lists.removeAt(i);
             endRemoveRows();
