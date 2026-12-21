@@ -138,6 +138,7 @@ bool DaemonService::ToggleTask(const QString &taskId, bool completed) {
     if (ok) {
         emit TasksChanged(t.listId);
         emit TodayTasksChanged();
+        emit LocalDataChanged();
     }
     return ok;
 }
@@ -158,6 +159,7 @@ bool DaemonService::DeleteTask(const QString &taskId) {
     if (ok) {
         emit TasksChanged(t.listId);
         emit TodayTasksChanged();
+        emit LocalDataChanged();
     }
     return ok;
 }
@@ -248,6 +250,7 @@ QString DaemonService::CreateTaskFromNaturalText(const QString &rawInput, bool a
         if (addToMyDay || task.dueDate == QDate::currentDate() || (task.reminderAt.isValid() && task.reminderAt.date() == QDate::currentDate())) {
             emit TodayTasksChanged();
         }
+        emit LocalDataChanged();
         return created.id;
     }
 
@@ -303,6 +306,7 @@ bool DaemonService::RescheduleTaskForMyDay(const QString &taskId) {
     if (ok) {
         emit TodayTasksChanged();
         emit TasksChanged(QString());
+        emit LocalDataChanged();
     }
     return ok;
 }
@@ -321,6 +325,7 @@ bool DaemonService::SnoozeTask(const QString &taskId, int minutes) {
     if (ok) {
         emit TodayTasksChanged();
         emit TasksChanged(QString());
+        emit LocalDataChanged();
     }
     return ok;
 }

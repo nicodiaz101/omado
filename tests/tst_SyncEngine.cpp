@@ -308,6 +308,32 @@ private slots:
         QVERIFY(cJson.contains("recurrence"));
         QVERIFY(cJson.value("recurrence").isNull());
     }
+
+    void testNoLoopOnTasksChangedAfterSyncAndRepeatedAuthSignal() {
+        MockGraphServer mock;
+        QVERIFY(mock.start());
+        mock.remoteLists.insert(QStringLiteral("r-default"), QJsonObject{
+            {"id", "r-default"}, {"displayName", "Tasks"}, {"wellknownListName", "defaultList"}
+        });
+
+        AuthManager auth(nullptr);
+        auth.setTokensForTesting(QStringLiteral("mock-access-token"), QStringLiteral("mock-refresh-token"), QDateTime::currentDateTime().addSecs(3600));
+        GraphClient graph(&auth);
+        graph.setBaseUrlForTesting(mock.baseUrl());
+        SyncEngine sync(&auth, &graph, m_repo);
+
+        QSignalSpy startedSpy(&sync, &SyncEngine::syncStarted);
+        QSignalSpy finishedSpy(&sync, &SyncEngine::syncFinished);
+
+        // El primer ciclo viene del cambio false -> true en auth
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 5000);
+        const int runsAfterFirst = startedSpy.count();
+
+        // Re-emitir authStatusChanged estando ya autenticado NO debe disparar otra sincronización
+        emit auth.authStatusChanged();
+        QTest::qWait(250);
+        QCOMPARE(startedSpy.count(), runsAfterFirst);
+    }
 };
 
 QTEST_MAIN(tst_SyncEngine)

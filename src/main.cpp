@@ -215,7 +215,8 @@ int main(int argc, char *argv[])
                 syncEngine.scheduleSync(1000);
             }
         });
-        QObject::connect(&daemonService, &DaemonService::TasksChanged, &syncEngine, [&authManager, &syncEngine](const QString &) {
+        // Solo mutaciones locales reales disparan sincronización (nunca TasksChanged emitido tras syncFinished)
+        QObject::connect(&daemonService, &DaemonService::LocalDataChanged, &syncEngine, [&authManager, &syncEngine]() {
             if (authManager.isAuthenticated()) {
                 syncEngine.scheduleSync(1000);
             }

@@ -26,19 +26,23 @@ SyncEngine::SyncEngine(AuthManager *auth, GraphClient *graph, LocalRepository *r
     }
 
     if (m_auth) {
+        m_wasAuthenticated = m_auth->isAuthenticated();
         connect(m_auth, &AuthManager::authSuccess, this, [this]() {
+            m_wasAuthenticated = true;
             startPeriodicSync();
             scheduleSync(100);
         });
         connect(m_auth, &AuthManager::authStatusChanged, this, [this]() {
-            if (m_auth->isAuthenticated()) {
+            const bool nowAuthenticated = m_auth->isAuthenticated();
+            if (nowAuthenticated && !m_wasAuthenticated) {
                 startPeriodicSync();
                 scheduleSync(100);
-            } else {
+            } else if (!nowAuthenticated && m_wasAuthenticated) {
                 stopPeriodicSync();
             }
+            m_wasAuthenticated = nowAuthenticated;
         });
-        if (m_auth->isAuthenticated()) {
+        if (m_wasAuthenticated) {
             startPeriodicSync();
             scheduleSync(100);
         }

@@ -109,12 +109,14 @@ private slots:
 
         QSignalSpy spyTasksChanged(m_daemon, &DaemonService::TasksChanged);
         QSignalSpy spyTodayTasksChanged(m_daemon, &DaemonService::TodayTasksChanged);
+        QSignalSpy spyLocalDataChanged(m_daemon, &DaemonService::LocalDataChanged);
 
         bool toggled = m_daemon->ToggleTask(created.id, true);
         QVERIFY(toggled);
 
         QCOMPARE(spyTasksChanged.count(), 1);
         QCOMPARE(spyTodayTasksChanged.count(), 1);
+        QCOMPARE(spyLocalDataChanged.count(), 1);
 
         // Verificar parámetro de señal TasksChanged
         QList<QVariant> arguments = spyTasksChanged.takeFirst();
@@ -138,12 +140,14 @@ private slots:
 
         QSignalSpy spyTasksChanged(m_daemon, &DaemonService::TasksChanged);
         QSignalSpy spyTodayTasksChanged(m_daemon, &DaemonService::TodayTasksChanged);
+        QSignalSpy spyLocalDataChanged(m_daemon, &DaemonService::LocalDataChanged);
 
         bool deleted = m_daemon->DeleteTask(created.id);
         QVERIFY(deleted);
 
         QCOMPARE(spyTasksChanged.count(), 1);
         QCOMPARE(spyTodayTasksChanged.count(), 1);
+        QCOMPARE(spyLocalDataChanged.count(), 1);
 
         Task fetched = m_repo->fetchTaskById(created.id).result();
         QVERIFY(fetched.id.isEmpty());

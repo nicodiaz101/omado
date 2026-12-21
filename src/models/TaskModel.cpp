@@ -870,11 +870,9 @@ void TaskModel::updateTaskBodyById(const QString &taskId, const QString &body) {
 void TaskModel::updateTaskDueDate(int row, const QString &dueDate) {
     int actIdx = actualIndex(row);
     if (actIdx < 0 || actIdx >= m_tasks.count() || !m_repo) return;
-    if (dueDate.isEmpty()) {
-        m_tasks[actIdx].dueDate = QDate();
-    } else {
-        m_tasks[actIdx].dueDate = QDate::fromString(dueDate, Qt::ISODate);
-    }
+    const QDate newDate = dueDate.isEmpty() ? QDate() : QDate::fromString(dueDate, Qt::ISODate);
+    if (m_tasks[actIdx].dueDate == newDate) return;
+    m_tasks[actIdx].dueDate = newDate;
 
     if (m_sortByDueDate) {
         QString selId;
@@ -910,11 +908,9 @@ void TaskModel::updateTaskDueDate(int row, const QString &dueDate) {
 void TaskModel::updateTaskReminder(int row, const QString &reminderAt) {
     int actIdx = actualIndex(row);
     if (actIdx < 0 || actIdx >= m_tasks.count() || !m_repo) return;
-    if (reminderAt.isEmpty()) {
-        m_tasks[actIdx].reminderAt = QDateTime();
-    } else {
-        m_tasks[actIdx].reminderAt = parseDateTimeLocal(reminderAt);
-    }
+    const QDateTime newReminder = reminderAt.isEmpty() ? QDateTime() : parseDateTimeLocal(reminderAt);
+    if (m_tasks[actIdx].reminderAt == newReminder) return;
+    m_tasks[actIdx].reminderAt = newReminder;
     m_tasks[actIdx].reminded = false;
 
     if (m_sortByDueDate) {

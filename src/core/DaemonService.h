@@ -48,6 +48,7 @@ signals:
     Q_SCRIPTABLE void SyncStarted();
     Q_SCRIPTABLE void SyncFinished(bool success, const QString &message);
     Q_SCRIPTABLE void UpdateStateChanged();
+    void LocalDataChanged();
     void SyncRequested();
     void SyncScheduled(int delayMs);
     void AuthChangedRequested();
