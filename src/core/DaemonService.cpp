@@ -4,12 +4,85 @@
 #include <QJsonArray>
 #include <QUuid>
 #include "DaemonService.h"
+#include "SyncEngine.h"
 #include "UpdateService.h"
 #include "models/LocalRepository.h"
 #include "models/TaskListModel.h"
 #include "TaskInputParser.h"
+#include <QDate>
+#include <QDateTime>
+#include <QTime>
+#include <QTimeZone>
 #include <QtDBus/QDBusMetaType>
 #include <QDebug>
+
+namespace {
+
+QDateTime parseStrictUtcIso(const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) return QDateTime();
+    QDateTime dt = QDateTime::fromString(trimmed, Qt::ISODateWithMs);
+    if (!dt.isValid()) {
+        dt = QDateTime::fromString(trimmed, Qt::ISODate);
+    }
+    return dt.isValid() ? dt.toUTC() : QDateTime();
+}
+
+QVariantMap taskToDBusVariantMap(const Task &t, bool includeSortOrder) {
+    QVariantMap map;
+    // Campos retrocompatibles v2
+    map.insert(QStringLiteral("id"), t.id);
+    map.insert(QStringLiteral("listId"), t.listId);
+    map.insert(QStringLiteral("title"), t.title);
+    map.insert(QStringLiteral("body"), t.body);
+    map.insert(QStringLiteral("isCompleted"), t.isCompleted);
+    map.insert(QStringLiteral("isMyDay"), t.isMyDay);
+    map.insert(QStringLiteral("importance"), t.importance);
+    map.insert(QStringLiteral("dueDate"), t.dueDate.isValid() ? t.dueDate.toString(Qt::ISODate) : QString());
+    map.insert(QStringLiteral("reminderAt"), t.reminderAt.isValid() ? t.reminderAt.toString(Qt::ISODate) : QString());
+    map.insert(QStringLiteral("recurrence"), t.recurrence);
+    if (includeSortOrder) {
+        map.insert(QStringLiteral("sortOrder"), t.sortOrder);
+    }
+
+    // Campos nativos v3
+    map.insert(QStringLiteral("dueAt"), t.dueAt);
+    map.insert(QStringLiteral("dueHasTime"), t.dueHasTime);
+    map.insert(QStringLiteral("dueTz"), t.dueTz);
+    map.insert(QStringLiteral("snoozedUntil"),
+               t.snoozedUntil.isValid() ? t.snoozedUntil.toUTC().toString(Qt::ISODateWithMs) : QString());
+
+    const QDateTime dueUtc = t.dueHasTime ? parseStrictUtcIso(t.dueAt) : QDateTime();
+    QDateTime nextReminderUtc;
+    QVariantList remList;
+    for (const TaskReminder &r : t.reminders) {
+        remList.append(r.toVariantMap());
+        if (!r.firedAt.isValid()) {
+            const QDateTime eff = r.effectiveFireAtUtc(dueUtc, t.dueHasTime);
+            if (eff.isValid() && (!nextReminderUtc.isValid() || eff < nextReminderUtc)) {
+                nextReminderUtc = eff;
+            }
+        }
+    }
+    map.insert(QStringLiteral("nextReminderAt"),
+               nextReminderUtc.isValid() ? nextReminderUtc.toString(Qt::ISODateWithMs) : QString());
+    map.insert(QStringLiteral("reminders"), remList);
+    return map;
+}
+
+bool isAllowedBooleanString(const QString &value) {
+    const QString low = value.trimmed().toLower();
+    return low == QLatin1String("true")
+        || low == QLatin1String("false")
+        || low == QLatin1String("1")
+        || low == QLatin1String("0");
+}
+
+bool isValidHhMm(const QString &value) {
+    return QTime::fromString(value.trimmed(), QStringLiteral("HH:mm")).isValid();
+}
+
+} // namespace
 
 DaemonService::DaemonService(LocalRepository *repo, QObject *parent)
     : QObject(parent)
@@ -72,6 +145,10 @@ void DaemonService::setUpdateService(UpdateService *updateService) {
     }
 }
 
+void DaemonService::setSyncEngine(SyncEngine *syncEngine) {
+    m_syncEngine = syncEngine;
+}
+
 QList<OmaDoListEntry> DaemonService::GetLists() {
     QList<OmaDoListEntry> result;
     if (!m_repository) return result;
@@ -93,19 +170,7 @@ QString DaemonService::GetTasksForToday() {
     QList<Task> tasks = future.result();
 
     for (const Task &t : tasks) {
-        QVariantMap map;
-        map.insert(QStringLiteral("id"), t.id);
-        map.insert(QStringLiteral("listId"), t.listId);
-        map.insert(QStringLiteral("title"), t.title);
-        map.insert(QStringLiteral("body"), t.body);
-        map.insert(QStringLiteral("isCompleted"), t.isCompleted);
-        map.insert(QStringLiteral("isMyDay"), t.isMyDay);
-        map.insert(QStringLiteral("importance"), t.importance);
-        map.insert(QStringLiteral("dueDate"), t.dueDate.isValid() ? t.dueDate.toString(Qt::ISODate) : QString());
-        map.insert(QStringLiteral("reminderAt"), t.reminderAt.isValid() ? t.reminderAt.toString(Qt::ISODate) : QString());
-        map.insert(QStringLiteral("recurrence"), t.recurrence);
-        map.insert(QStringLiteral("sortOrder"), t.sortOrder);
-        result.append(map);
+        result.append(taskToDBusVariantMap(t, true));
     }
     return QString::fromUtf8(QJsonDocument::fromVariant(result).toJson(QJsonDocument::Compact));
 }
@@ -277,18 +342,7 @@ QString DaemonService::GetOverdueTasks() {
 
     QVariantList result;
     for (const Task &t : tasks) {
-        QVariantMap map;
-        map.insert(QStringLiteral("id"), t.id);
-        map.insert(QStringLiteral("listId"), t.listId);
-        map.insert(QStringLiteral("title"), t.title);
-        map.insert(QStringLiteral("body"), t.body);
-        map.insert(QStringLiteral("isCompleted"), t.isCompleted);
-        map.insert(QStringLiteral("isMyDay"), t.isMyDay);
-        map.insert(QStringLiteral("importance"), t.importance);
-        map.insert(QStringLiteral("dueDate"), t.dueDate.isValid() ? t.dueDate.toString(Qt::ISODate) : QString());
-        map.insert(QStringLiteral("reminderAt"), t.reminderAt.isValid() ? t.reminderAt.toString(Qt::ISODate) : QString());
-        map.insert(QStringLiteral("recurrence"), t.recurrence);
-        result.append(map);
+        result.append(taskToDBusVariantMap(t, false));
     }
     return QString::fromUtf8(QJsonDocument::fromVariant(result).toJson(QJsonDocument::Compact));
 }
@@ -321,6 +375,163 @@ bool DaemonService::SnoozeTask(const QString &taskId, int minutes) {
         emit TodayTasksChanged();
         emit TasksChanged(QString());
         emit LocalDataChanged();
+    }
+    return ok;
+}
+
+bool DaemonService::SetTaskSnoozedUntil(const QString &taskId, const QString &isoUtc) {
+    if (!m_repository || taskId.trimmed().isEmpty() || taskId.length() > 128) {
+        return false;
+    }
+
+    QDateTime targetUtc;
+    const QString trimmed = isoUtc.trimmed();
+    if (!trimmed.isEmpty()) {
+        targetUtc = parseStrictUtcIso(trimmed);
+        if (!targetUtc.isValid()) {
+            qWarning() << "[DaemonService] SetTaskSnoozedUntil: timestamp ISO inválido:" << trimmed;
+            return false;
+        }
+    }
+
+    const bool ok = m_repository->setTaskSnoozedUntil(taskId, targetUtc).result();
+    if (ok) {
+        emit TodayTasksChanged();
+        emit TasksChanged(QString());
+        emit LocalDataChanged();
+    }
+    return ok;
+}
+
+QString DaemonService::GetCalendarEventsForToday() {
+    if (!m_repository) return QStringLiteral("[]");
+
+    const QDate today = QDate::currentDate();
+    const QDateTime startUtc = QDateTime(today, QTime(0, 0), QTimeZone::LocalTime).toUTC();
+    const QDateTime endUtc = QDateTime(today.addDays(1), QTime(0, 0), QTimeZone::LocalTime).toUTC().addMSecs(-1);
+
+    const QList<CalendarEvent> events = m_repository->fetchCalendarEvents(startUtc, endUtc).result();
+    QVariantList result;
+    for (const CalendarEvent &ev : events) {
+        result.append(ev.toVariantMap());
+    }
+    return QString::fromUtf8(QJsonDocument::fromVariant(result).toJson(QJsonDocument::Compact));
+}
+
+QString DaemonService::GetMeshStatus() {
+    QJsonObject obj;
+    // Sin secretos jamás: nunca exponer K_group ni claves privadas Ed25519.
+    QJsonArray peersArr;
+    QString deviceId;
+    QString deviceName;
+    QString meshGroupId;
+    bool isLinked = false;
+    int listenPort = 0;
+    int activePeerCount = 0;
+    int knownPeerCount = 0;
+    bool discoveryAvailable = false;
+    bool isSyncing = false;
+    QString lastSyncedAt;
+
+    if (m_syncEngine) {
+        deviceId = m_syncEngine->deviceId();
+        deviceName = m_syncEngine->deviceName();
+        meshGroupId = m_syncEngine->meshGroupId();
+        isLinked = m_syncEngine->isLinked();
+        listenPort = m_syncEngine->listenPort();
+        activePeerCount = m_syncEngine->activePeerCount();
+        knownPeerCount = m_syncEngine->knownPeerCount();
+        discoveryAvailable = m_syncEngine->discoveryAvailable();
+        isSyncing = m_syncEngine->isSyncing();
+        if (m_syncEngine->lastSyncedAt().isValid()) {
+            lastSyncedAt = m_syncEngine->lastSyncedAt().toUTC().toString(Qt::ISODateWithMs);
+        }
+    }
+
+    if (m_repository) {
+        const LocalDeviceInfo dev = m_repository->fetchLocalDevice().result();
+        if (deviceId.isEmpty()) deviceId = dev.deviceId;
+        if (deviceName.isEmpty()) deviceName = dev.deviceName;
+        if (meshGroupId.isEmpty()) meshGroupId = dev.meshGroupId;
+
+        const QList<MeshPeerInfo> peers = m_repository->fetchMeshPeers(true).result();
+        int nonRevoked = 0;
+        for (const MeshPeerInfo &p : peers) {
+            if (!p.isRevoked) nonRevoked++;
+            QJsonObject po;
+            po.insert(QStringLiteral("deviceId"), p.deviceId);
+            po.insert(QStringLiteral("deviceName"), p.deviceName);
+            po.insert(QStringLiteral("deviceType"), p.deviceType);
+            po.insert(QStringLiteral("lastIp"), p.lastIp);
+            po.insert(QStringLiteral("lastPort"), p.lastPort);
+            po.insert(QStringLiteral("lastSeenAt"),
+                      p.lastSeenAt.isValid() ? p.lastSeenAt.toUTC().toString(Qt::ISODateWithMs) : QString());
+            po.insert(QStringLiteral("lastSyncAt"),
+                      p.lastSyncAt.isValid() ? p.lastSyncAt.toUTC().toString(Qt::ISODateWithMs) : QString());
+            po.insert(QStringLiteral("isRevoked"), p.isRevoked);
+            po.insert(QStringLiteral("contractVersion"), p.contractVersion);
+            peersArr.append(po);
+        }
+        if (knownPeerCount == 0) knownPeerCount = nonRevoked;
+    }
+
+    obj.insert(QStringLiteral("isLinked"), isLinked);
+    obj.insert(QStringLiteral("meshGroupId"), meshGroupId);
+    obj.insert(QStringLiteral("deviceId"), deviceId);
+    obj.insert(QStringLiteral("deviceName"), deviceName);
+    obj.insert(QStringLiteral("listenPort"), listenPort);
+    obj.insert(QStringLiteral("activePeerCount"), activePeerCount);
+    obj.insert(QStringLiteral("knownPeerCount"), knownPeerCount);
+    obj.insert(QStringLiteral("discoveryAvailable"), discoveryAvailable);
+    obj.insert(QStringLiteral("isSyncing"), isSyncing);
+    obj.insert(QStringLiteral("lastSyncedAt"), lastSyncedAt);
+    obj.insert(QStringLiteral("peers"), peersArr);
+    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+QString DaemonService::GetAppStatus() {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("version"), QCoreApplication::applicationVersion());
+    obj.insert(QStringLiteral("contractVersion"), 1);
+    obj.insert(QStringLiteral("schemaVersion"), 8);
+    obj.insert(QStringLiteral("daemonRunning"), true);
+    obj.insert(QStringLiteral("mesh"), QJsonDocument::fromJson(GetMeshStatus().toUtf8()).object());
+    obj.insert(QStringLiteral("update"), QJsonDocument::fromJson(GetUpdateStatus().toUtf8()).object());
+    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+bool DaemonService::UpdateSetting(const QString &key, const QString &value) {
+    if (!m_repository) return false;
+    const QString k = key.trimmed();
+    const QString v = value.trimmed();
+    if (k.isEmpty() || k.size() > 64 || v.size() > 4096) {
+        return false;
+    }
+
+    if (k == QLatin1String("planning_morning_enabled")
+        || k == QLatin1String("planning_evening_enabled")
+        || k == QLatin1String("weather_enabled")
+        || k == QLatin1String("autoupdate_enabled")) {
+        if (!isAllowedBooleanString(v)) return false;
+    } else if (k == QLatin1String("planning_morning_time")
+               || k == QLatin1String("planning_evening_time")) {
+        if (!isValidHhMm(v)) return false;
+    } else if (k == QLatin1String("weather_unit")) {
+        const QString low = v.toLower();
+        if (low != QLatin1String("auto") && low != QLatin1String("c") && low != QLatin1String("f")) {
+            return false;
+        }
+    } else if (k == QLatin1String("device_name")) {
+        if (v.isEmpty() || v.size() > 128) return false;
+        m_repository->updateLocalDeviceName(v).result();
+    } else {
+        qWarning() << "[DaemonService] UpdateSetting rechazó clave no permitida:" << k;
+        return false;
+    }
+
+    const bool ok = m_repository->setSetting(k, v).result();
+    if (ok) {
+        emit SettingChanged(k);
     }
     return ok;
 }

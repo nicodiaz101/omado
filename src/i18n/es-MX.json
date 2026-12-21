@@ -179,5 +179,18 @@
     "Update to v%1": "Actualizar a v%1",
     "Restart OmaDo": "Reiniciar OmaDo",
     "Local · Mesh": "Local · Malla",
-    "Sync with mesh peers": "Sincronizar con pares de la malla"
+    "Sync with mesh peers": "Sincronizar con pares de la malla",
+    "Custom...": "Posponer...",
+    "Morning Planning": "Planificación matutina",
+    "Evening Review": "Revisión nocturna",
+    "Review your tasks and events for today in My Day.": "Revisa tus tareas y eventos de hoy en Mi día.",
+    "Wrap up today and plan tomorrow in My Day.": "Cierra el día y planifica mañana en Mi día.",
+    "Open My Day": "Abrir Mi día",
+    "Snooze Reminder": "Posponer recordatorio",
+    "Esc cancel": "Esc cancelar",
+    "Task not found": "Tarea no encontrada",
+    "Due: %1": "Vence: %1",
+    "Original due date will not change": "El vencimiento original no cambiará",
+    "Tom 09:00": "Mañ 09:00",
+    "Snooze": "Posponer"
 }

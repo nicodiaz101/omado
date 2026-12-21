@@ -5,9 +5,10 @@ import OmaDo.Theme 1.0
 
 Popup {
     id: root
-    width: 280
-    height: 330
-    padding: 12
+    property bool compact: false
+    width: root.compact ? 256 : 280
+    height: root.compact ? 252 : 330
+    padding: root.compact ? 8 : 12
     modal: false
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -60,7 +61,7 @@ Popup {
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 8
+        spacing: root.compact ? 4 : 8
 
         // Month Navigation Header
         RowLayout {
@@ -112,8 +113,8 @@ Popup {
             Repeater {
                 model: [qsTr("Mo"), qsTr("Tu"), qsTr("We"), qsTr("Th"), qsTr("Fr"), qsTr("Sa"), qsTr("Su")]
                 Item {
-                    width: (root.width - 24) / 7
-                    height: 20
+                    width: (root.width - root.padding * 2) / 7
+                    height: root.compact ? 16 : 20
                     Text {
                         anchors.centerIn: parent
                         text: modelData
@@ -140,8 +141,8 @@ Popup {
             Repeater {
                 model: 42
                 delegate: Item {
-                    width: (root.width - 24) / 7
-                    height: 28
+                    width: (root.width - root.padding * 2) / 7
+                    height: root.compact ? 20 : 28
 
                     property int dayNumber: index - calendarGrid.firstDay + 1
                     property bool isValidDay: dayNumber >= 1 && dayNumber <= calendarGrid.daysInMonth
@@ -155,8 +156,8 @@ Popup {
 
                     Rectangle {
                         anchors.centerIn: parent
-                        width: 24; height: 24
-                        radius: 12
+                        width: root.compact ? 18 : 24; height: root.compact ? 18 : 24
+                        radius: width / 2
                         color: isToday ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.25) : 
                                (mouseAreaDay.containsMouse && isValidDay ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent")
                         border.color: isToday ? Theme.accent : "transparent"

@@ -1222,3 +1222,97 @@ bool TaskModel::openExternalUrl(const QString &rawUrl) const {
     }
     return QDesktopServices::openUrl(url);
 }
+
+QVariantMap TaskModel::taskSnapshotForSnooze(const QString &taskId) const {
+    QVariantMap out;
+    out.insert(QStringLiteral("found"), false);
+    if (!m_repo || taskId.trimmed().isEmpty()) {
+        return out;
+    }
+
+    const Task t = m_repo->fetchTaskById(taskId.trimmed()).result();
+    if (t.id.isEmpty()) {
+        return out;
+    }
+
+    QString dueLabel;
+    if (!t.dueAt.isEmpty()) {
+        if (t.dueHasTime) {
+            QDateTime dt = QDateTime::fromString(t.dueAt, Qt::ISODateWithMs);
+            if (!dt.isValid()) dt = QDateTime::fromString(t.dueAt, Qt::ISODate);
+            if (dt.isValid()) {
+                dueLabel = dt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+            }
+        } else {
+            dueLabel = t.dueAt;
+        }
+    }
+
+    out.insert(QStringLiteral("found"), true);
+    out.insert(QStringLiteral("id"), t.id);
+    out.insert(QStringLiteral("title"), t.title);
+    out.insert(QStringLiteral("dueAt"), t.dueAt);
+    out.insert(QStringLiteral("dueHasTime"), t.dueHasTime);
+    out.insert(QStringLiteral("dueLabel"), dueLabel);
+    out.insert(QStringLiteral("snoozedUntil"),
+               t.snoozedUntil.isValid() ? t.snoozedUntil.toUTC().toString(Qt::ISODateWithMs) : QString());
+    return out;
+}
+
+bool TaskModel::setTaskSnoozedUntil(const QString &taskId, const QString &isoUtc) {
+    const QString cleanId = taskId.trimmed();
+    const QString cleanIso = isoUtc.trimmed();
+    if (cleanId.isEmpty() || cleanId.length() > 128) {
+        emit snoozeSaved(false, cleanId);
+        return false;
+    }
+
+    QDateTime targetUtc;
+    if (!cleanIso.isEmpty()) {
+        targetUtc = QDateTime::fromString(cleanIso, Qt::ISODateWithMs);
+        if (!targetUtc.isValid()) {
+            targetUtc = QDateTime::fromString(cleanIso, Qt::ISODate);
+        }
+        if (!targetUtc.isValid()) {
+            emit snoozeSaved(false, cleanId);
+            return false;
+        }
+        targetUtc = targetUtc.toUTC();
+    }
+
+    const QString canonicalIso = targetUtc.isValid() ? targetUtc.toString(Qt::ISODateWithMs) : QString();
+
+    // Ruta preferida: D-Bus hacia omado --daemon (emite señales + dispara sync P2P)
+    if (!QStandardPaths::isTestModeEnabled()) {
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        if (bus.isConnected()) {
+            QDBusMessage call = QDBusMessage::createMethodCall(
+                QStringLiteral("io.omarchy.OmaDo"),
+                QStringLiteral("/io/omarchy/OmaDo"),
+                QStringLiteral("io.omarchy.OmaDo"),
+                QStringLiteral("SetTaskSnoozedUntil"));
+            call << cleanId << canonicalIso;
+            QDBusMessage reply = bus.call(call, QDBus::Block, 2000);
+            if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
+                const bool ok = reply.arguments().first().toBool();
+                emit snoozeSaved(ok, cleanId);
+                return ok;
+            }
+        }
+    }
+
+    // Fallback directo a LocalRepository (ej. daemon detenido o test offscreen)
+    if (!m_repo) {
+        emit snoozeSaved(false, cleanId);
+        return false;
+    }
+    const bool ok = m_repo->setTaskSnoozedUntil(cleanId, targetUtc).result();
+    if (ok) {
+        notifyDBusChange(QString(), true);
+        if (m_sync) {
+            m_sync->scheduleSync(500);
+        }
+    }
+    emit snoozeSaved(ok, cleanId);
+    return ok;
+}

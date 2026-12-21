@@ -232,6 +232,110 @@ private slots:
         m_repo->deleteTask(taskId).result();
         m_repo->deleteList(emojiList.id).result();
     }
+
+    void testV3DBusMethodsAndSecurityAllowlist() {
+        TaskList list = m_repo->createList(QStringLiteral("v3 DBus List")).result();
+        const QString dueUtc = QStringLiteral("2026-12-28T15:00:00.000Z");
+        Task t;
+        t.listId = list.id;
+        t.title = QStringLiteral("Tarea v3");
+        t.isMyDay = true;
+        t.dueHasTime = true;
+        t.dueAt = dueUtc;
+        const Task created = m_repo->createTask(t).result();
+
+        // SetTaskSnoozedUntil con timestamp válido y verificación de invariante due_at
+        const QString snzUtc = QStringLiteral("2026-12-28T14:30:00.000Z");
+        QVERIFY(m_daemon->SetTaskSnoozedUntil(created.id, snzUtc));
+        const Task afterSnooze = m_repo->fetchTaskById(created.id).result();
+        QCOMPARE(afterSnooze.snoozedUntil.toUTC().toString(Qt::ISODateWithMs), snzUtc);
+        QCOMPARE(afterSnooze.dueAt, dueUtc);
+
+        // Timestamp inválido debe rechazarse
+        QVERIFY(!m_daemon->SetTaskSnoozedUntil(created.id, QStringLiteral("not-a-timestamp")));
+
+        // GetTasksForToday expone alias v2 y campos v3
+        const QJsonArray todayArr = QJsonDocument::fromJson(m_daemon->GetTasksForToday().toUtf8()).array();
+        bool foundV3 = false;
+        for (const auto &v : todayArr) {
+            const QJsonObject o = v.toObject();
+            if (o.value(QStringLiteral("id")).toString() == created.id) {
+                foundV3 = true;
+                QCOMPARE(o.value(QStringLiteral("dueAt")).toString(), dueUtc);
+                QCOMPARE(o.value(QStringLiteral("dueHasTime")).toBool(), true);
+                QCOMPARE(o.value(QStringLiteral("snoozedUntil")).toString(), snzUtc);
+                QVERIFY(o.contains(QStringLiteral("dueDate")));
+                QVERIFY(o.contains(QStringLiteral("reminders")));
+                QVERIFY(o.contains(QStringLiteral("nextReminderAt")));
+            }
+        }
+        QVERIFY(foundV3);
+
+        // Limpiar snooze con cadena vacía
+        QVERIFY(m_daemon->SetTaskSnoozedUntil(created.id, QString()));
+        QVERIFY(!m_repo->fetchTaskById(created.id).result().snoozedUntil.isValid());
+
+        // GetCalendarEventsForToday incluye evento con hora de hoy y evento todo el día de hoy
+        const QDate today = QDate::currentDate();
+        CalendarEvent timedEv;
+        timedEv.dedupKey = QStringLiteral("dk-timed-today");
+        timedEv.sourceAccountHash = QStringLiteral("0011223344556677");
+        timedEv.calendarName = QStringLiteral("Trabajo");
+        timedEv.title = QStringLiteral("Daily hoy");
+        timedEv.isAllDay = false;
+        timedEv.startAt = QDateTime(today, QTime(12, 0), QTimeZone::LocalTime).toUTC().toString(Qt::ISODateWithMs);
+        timedEv.endAt = QDateTime(today, QTime(12, 30), QTimeZone::LocalTime).toUTC().toString(Qt::ISODateWithMs);
+        m_repo->upsertCalendarEvent(timedEv).result();
+
+        CalendarEvent allDayEv;
+        allDayEv.dedupKey = QStringLiteral("dk-allday-today");
+        allDayEv.sourceAccountHash = QStringLiteral("0011223344556677");
+        allDayEv.calendarName = QStringLiteral("Personal");
+        allDayEv.title = QStringLiteral("Feriado hoy");
+        allDayEv.isAllDay = true;
+        allDayEv.startAt = today.toString(Qt::ISODate);
+        allDayEv.endAt = today.addDays(1).toString(Qt::ISODate);
+        m_repo->upsertCalendarEvent(allDayEv).result();
+
+        CalendarEvent tomorrowEv;
+        tomorrowEv.dedupKey = QStringLiteral("dk-allday-tomorrow");
+        tomorrowEv.sourceAccountHash = QStringLiteral("0011223344556677");
+        tomorrowEv.calendarName = QStringLiteral("Personal");
+        tomorrowEv.title = QStringLiteral("Evento mañana");
+        tomorrowEv.isAllDay = true;
+        tomorrowEv.startAt = today.addDays(1).toString(Qt::ISODate);
+        tomorrowEv.endAt = today.addDays(2).toString(Qt::ISODate);
+        m_repo->upsertCalendarEvent(tomorrowEv).result();
+
+        const QString calJson = m_daemon->GetCalendarEventsForToday();
+        QVERIFY(calJson.contains(QStringLiteral("Daily hoy")));
+        QVERIFY(calJson.contains(QStringLiteral("Feriado hoy")));
+        QVERIFY(!calJson.contains(QStringLiteral("Evento mañana")));
+
+        // GetMeshStatus y GetAppStatus sin secretos
+        const QString meshJson = m_daemon->GetMeshStatus();
+        QVERIFY(!meshJson.contains(QStringLiteral("master_key"), Qt::CaseInsensitive));
+        QVERIFY(!meshJson.contains(QStringLiteral("privkey"), Qt::CaseInsensitive));
+        const QJsonObject appObj = QJsonDocument::fromJson(m_daemon->GetAppStatus().toUtf8()).object();
+        QCOMPARE(appObj.value(QStringLiteral("contractVersion")).toInt(), 1);
+        QCOMPARE(appObj.value(QStringLiteral("schemaVersion")).toInt(), 8);
+        QCOMPARE(appObj.value(QStringLiteral("daemonRunning")).toBool(), true);
+
+        // UpdateSetting con allowlist estricta y señal SettingChanged
+        QSignalSpy settingSpy(m_daemon, &DaemonService::SettingChanged);
+        QVERIFY(m_daemon->UpdateSetting(QStringLiteral("planning_morning_enabled"), QStringLiteral("true")));
+        QVERIFY(m_daemon->UpdateSetting(QStringLiteral("planning_morning_time"), QStringLiteral("08:45")));
+        QVERIFY(m_daemon->UpdateSetting(QStringLiteral("weather_unit"), QStringLiteral("c")));
+        QCOMPARE(settingSpy.count(), 3);
+        QCOMPARE(m_repo->getSetting(QStringLiteral("planning_morning_time")).result(), QStringLiteral("08:45"));
+
+        QVERIFY(!m_daemon->UpdateSetting(QStringLiteral("planning_morning_time"), QStringLiteral("99:99")));
+        QVERIFY(!m_daemon->UpdateSetting(QStringLiteral("weather_unit"), QStringLiteral("kelvin")));
+        QVERIFY(!m_daemon->UpdateSetting(QStringLiteral("arbitrary_key"), QStringLiteral("hack")));
+
+        m_repo->deleteTask(created.id).result();
+        m_repo->deleteList(list.id).result();
+    }
 };
 
 QTEST_MAIN(tst_DaemonService)

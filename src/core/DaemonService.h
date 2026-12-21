@@ -10,6 +10,7 @@
 #include "models/Task.h"
 
 class LocalRepository;
+class SyncEngine;
 class UpdateService;
 
 class DaemonService : public QObject, protected QDBusContext {
@@ -22,6 +23,7 @@ public:
 
     bool registerService();
     void setUpdateService(UpdateService *updateService);
+    void setSyncEngine(SyncEngine *syncEngine);
 
 public slots:
     Q_SCRIPTABLE QList<OmaDoListEntry> GetLists();
@@ -38,6 +40,11 @@ public slots:
     Q_SCRIPTABLE QString GetOverdueTasks();
     Q_SCRIPTABLE bool RescheduleTaskForMyDay(const QString &taskId);
     Q_SCRIPTABLE bool SnoozeTask(const QString &taskId, int minutes = 15);
+    Q_SCRIPTABLE bool SetTaskSnoozedUntil(const QString &taskId, const QString &isoUtc);
+    Q_SCRIPTABLE QString GetCalendarEventsForToday();
+    Q_SCRIPTABLE QString GetMeshStatus();
+    Q_SCRIPTABLE QString GetAppStatus();
+    Q_SCRIPTABLE bool UpdateSetting(const QString &key, const QString &value);
     Q_SCRIPTABLE QString GetUpdateStatus();
     Q_SCRIPTABLE void CheckForUpdates();
 
@@ -47,12 +54,14 @@ signals:
     Q_SCRIPTABLE void SyncStarted();
     Q_SCRIPTABLE void SyncFinished(bool success, const QString &message);
     Q_SCRIPTABLE void UpdateStateChanged();
+    Q_SCRIPTABLE void SettingChanged(const QString &key);
     void LocalDataChanged();
     void SyncRequested();
     void SyncScheduled(int delayMs);
 
 private:
     LocalRepository *m_repository;
+    SyncEngine      *m_syncEngine = nullptr;
     UpdateService   *m_updateService = nullptr;
     QDBusConnection  m_connection;
     QElapsedTimer    m_syncRateLimiter;

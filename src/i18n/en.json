@@ -179,5 +179,18 @@
     "Update to v%1": "Update to v%1",
     "Restart OmaDo": "Restart OmaDo",
     "Local · Mesh": "Local · Mesh",
-    "Sync with mesh peers": "Sync with mesh peers"
+    "Sync with mesh peers": "Sync with mesh peers",
+    "Custom...": "Custom...",
+    "Morning Planning": "Morning Planning",
+    "Evening Review": "Evening Review",
+    "Review your tasks and events for today in My Day.": "Review your tasks and events for today in My Day.",
+    "Wrap up today and plan tomorrow in My Day.": "Wrap up today and plan tomorrow in My Day.",
+    "Open My Day": "Open My Day",
+    "Snooze Reminder": "Snooze Reminder",
+    "Esc cancel": "Esc cancel",
+    "Task not found": "Task not found",
+    "Due: %1": "Due: %1",
+    "Original due date will not change": "Original due date will not change",
+    "Tom 09:00": "Tom 09:00",
+    "Snooze": "Snooze"
 }

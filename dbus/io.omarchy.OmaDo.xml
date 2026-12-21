@@ -50,6 +50,25 @@
       <arg name="taskId" type="s" direction="in"/>
       <arg name="minutes" type="i" direction="in"/>
     </method>
+    <method name="SetTaskSnoozedUntil">
+      <arg type="b" direction="out"/>
+      <arg name="taskId" type="s" direction="in"/>
+      <arg name="isoUtc" type="s" direction="in"/>
+    </method>
+    <method name="GetCalendarEventsForToday">
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="GetMeshStatus">
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="GetAppStatus">
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="UpdateSetting">
+      <arg type="b" direction="out"/>
+      <arg name="key" type="s" direction="in"/>
+      <arg name="value" type="s" direction="in"/>
+    </method>
     <method name="RequestSync">
     </method>
     <method name="GetUpdateStatus">
@@ -64,6 +83,9 @@
       <arg name="message" type="s"/>
     </signal>
     <signal name="UpdateStateChanged">
+    </signal>
+    <signal name="SettingChanged">
+      <arg name="key" type="s"/>
     </signal>
   </interface>
 </node>

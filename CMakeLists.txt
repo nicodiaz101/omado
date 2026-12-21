@@ -123,6 +123,7 @@ qt_add_qml_module(omado
         src/qml/InputBar.qml
         src/qml/TaskDelegate.qml
         src/qml/QuickAddWindow.qml
+        src/qml/SnoozeWindow.qml
         src/qml/components/AppIcon.qml
         src/qml/components/CheckCircle.qml
         src/qml/components/SectionSeparator.qml

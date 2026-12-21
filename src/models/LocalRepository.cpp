@@ -2123,14 +2123,22 @@ QFuture<QList<CalendarEvent>> LocalRepository::fetchCalendarEvents(const QDateTi
     return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, rangeStartUtc, rangeEndUtc]() {
         QList<CalendarEvent> events;
         QSqlDatabase db = getThreadDb(dbPath);
+        const QDate startDate = rangeStartUtc.toLocalTime().date();
+        const QDate endDate = rangeEndUtc.toLocalTime().date();
+        const QString startDateIso = startDate.toString(Qt::ISODate);
+        const QString endDateIso = (endDate > startDate ? endDate : startDate.addDays(1)).toString(Qt::ISODate);
+
         QSqlQuery q(db);
         q.prepare(QStringLiteral(
             "SELECT * FROM cached_calendar_events "
             "WHERE deleted_at IS NULL AND status != 'cancelled' "
-            "AND start_at <= :end_iso AND end_at >= :start_iso "
+            "AND ((is_all_day = 0 AND start_at <= :end_iso AND end_at >= :start_iso) "
+            "  OR (is_all_day = 1 AND start_at < :end_date AND end_at > :start_date)) "
             "ORDER BY is_all_day DESC, start_at ASC"));
         q.bindValue(QStringLiteral(":start_iso"), rangeStartUtc.toUTC().toString(Qt::ISODateWithMs));
         q.bindValue(QStringLiteral(":end_iso"), rangeEndUtc.toUTC().toString(Qt::ISODateWithMs));
+        q.bindValue(QStringLiteral(":start_date"), startDateIso);
+        q.bindValue(QStringLiteral(":end_date"), endDateIso);
         if (q.exec()) {
             while (q.next()) events.append(mapToCalendarEvent(q));
         }
@@ -2452,7 +2460,7 @@ QFuture<bool> LocalRepository::setSetting(const QString &key, const QString &val
             "INSERT INTO local_settings (key, value, updated_at) VALUES (:k, :v, :now) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"));
         q.bindValue(QStringLiteral(":k"), key);
-        q.bindValue(QStringLiteral(":v"), value);
+        q.bindValue(QStringLiteral(":v"), value.isEmpty() ? QStringLiteral("") : value);
         q.bindValue(QStringLiteral(":now"), nowUtcIsoMs());
         return q.exec();
     });

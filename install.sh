@@ -85,11 +85,15 @@ else
 
     # Configure Hyprland floating window rule if Omarchy/Hyprland config exists
     if [ -f "$HOME/.config/hypr/hyprland.lua" ]; then
-        if ! grep -q "OmaDo Quick Add" "$HOME/.config/hypr/hyprland.lua"; then
+        if ! grep -q "OmaDo (Quick Add|Snooze)" "$HOME/.config/hypr/hyprland.lua"; then
             cp -p "$HOME/.config/hypr/hyprland.lua" "$HOME/.config/hypr/hyprland.lua.omado.bak"
             TMP_HYPR=$(mktemp "$HOME/.config/hypr/.hyprland.lua.XXXXXX")
-            cat "$HOME/.config/hypr/hyprland.lua" > "$TMP_HYPR"
-            printf '\n-- OmaDo Quick Add floating overlay\no.window({ title = "OmaDo Quick Add" }, { float = true, center = true, pin = true })\n' >> "$TMP_HYPR"
+            if grep -q 'title = "OmaDo Quick Add"' "$HOME/.config/hypr/hyprland.lua"; then
+                sed 's|title = "OmaDo Quick Add"|title = "^OmaDo (Quick Add|Snooze)$"|g' "$HOME/.config/hypr/hyprland.lua" > "$TMP_HYPR"
+            else
+                cat "$HOME/.config/hypr/hyprland.lua" > "$TMP_HYPR"
+                printf '\n-- OmaDo Quick Add and Snooze floating overlays\no.window({ title = "^OmaDo (Quick Add|Snooze)$" }, { float = true, center = true, pin = true })\n' >> "$TMP_HYPR"
+            fi
             mv "$TMP_HYPR" "$HOME/.config/hypr/hyprland.lua"
             if command -v hyprctl &>/dev/null; then
                 hyprctl reload &>/dev/null || true

@@ -105,6 +105,8 @@ int main(int argc, char *argv[])
 
     bool isDaemon = false;
     bool isQuickAdd = false;
+    bool isSnooze = false;
+    QString snoozeTaskId;
     QString quickAddInitialText;
     QStringList cliArgs;
 
@@ -112,6 +114,16 @@ int main(int argc, char *argv[])
         QString arg = QString::fromUtf8(argv[i]);
         if (arg == "--daemon" || arg == "-d") {
             isDaemon = true;
+        } else if (arg == "--snooze") {
+            isSnooze = true;
+            if (i + 1 < argc) {
+                snoozeTaskId = QString::fromUtf8(argv[i + 1]).trimmed();
+            }
+            if (!ReminderService::isSafeTaskId(snoozeTaskId)) {
+                QTextStream(stderr) << "Uso: omado --snooze <task-id>" << Qt::endl;
+                return 1;
+            }
+            break;
         } else if (arg == "--quick-add" || arg == "-q" || arg == "--quick" || arg == "quick-add" || arg == "quickadd") {
             isQuickAdd = true;
             QStringList textParts;
@@ -140,6 +152,7 @@ int main(int argc, char *argv[])
                                 << "Opciones:\n"
                                 << "  -d, --daemon                  Ejecutar como daemon en segundo plano\n"
                                 << "  -q, --quick-add, quick [add]  Abrir ventana flotante de creación rápida\n"
+                                << "  --snooze <task-id>            Abrir ventana flotante de aplazo personalizado\n"
                                 << "  -v, --version                 Mostrar versión\n"
                                 << "  -h, --help                    Mostrar esta ayuda\n\n"
                                 << "Comandos CLI:\n"
@@ -206,6 +219,7 @@ int main(int argc, char *argv[])
         syncEngine.setKeychainStore(&keychain);
 
         DaemonService daemonService(&repo);
+        daemonService.setSyncEngine(&syncEngine);
         UpdateService updateService(&syncEngine);
         daemonService.setUpdateService(&updateService);
         QObject::connect(&reminderService, &ReminderService::reminderActionProcessed,
@@ -328,7 +342,7 @@ int main(int argc, char *argv[])
 
     UpdateService *updateService = new UpdateService(syncEngine, &app);
     qmlRegisterSingletonInstance("OmaDo.Updater", 1, 0, "Updater", updateService);
-    if (!isQuickAdd) {
+    if (!isQuickAdd && !isSnooze) {
         updateService->startPeriodicChecks(15'000, 43'200'000);
     }
 
@@ -350,7 +364,17 @@ int main(int argc, char *argv[])
         []() { QCoreApplication::exit(-1); },
         Qt::QueuedConnection);
     
-    if (isQuickAdd) {
+    if (isSnooze) {
+        QVariantMap initialProps;
+        initialProps.insert(QStringLiteral("taskId"), snoozeTaskId);
+        engine.setInitialProperties(initialProps);
+
+        if (qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE")) {
+            sendHyprlandIpcCommand(QByteArrayLiteral("eval if o and o.window then o.window({ title = \"OmaDo Snooze\" }, { float = true, center = true, pin = true }) end"));
+        }
+
+        engine.loadFromModule("OmaDo", "SnoozeWindow");
+    } else if (isQuickAdd) {
         if (!quickAddInitialText.isEmpty()) {
             QVariantMap initialProps;
             initialProps.insert(QStringLiteral("initialText"), quickAddInitialText);

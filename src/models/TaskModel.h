@@ -95,6 +95,8 @@ public:
     Q_INVOKABLE void copyToClipboard(const QString &text);
     Q_INVOKABLE QStringList extractSafeUrls(const QString &text) const;
     Q_INVOKABLE bool openExternalUrl(const QString &rawUrl) const;
+    Q_INVOKABLE QVariantMap taskSnapshotForSnooze(const QString &taskId) const;
+    Q_INVOKABLE bool setTaskSnoozedUntil(const QString &taskId, const QString &isoUtc);
     
 signals:
     void currentListIdChanged();
@@ -106,6 +108,7 @@ signals:
     void hideCompletedChanged();
     void sortByDueDateChanged();
     void taskPersisted(const QString &taskId);
+    void snoozeSaved(bool ok, const QString &taskId);
 
 private:
     LocalRepository *m_repo = nullptr;
