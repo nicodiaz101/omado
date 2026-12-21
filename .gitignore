@@ -37,3 +37,7 @@ omado-release.key
 # Notes
 OmaDo y Omarchy 4.5.md
 
+# Graphify
+graphify-out/
+.graphify*/
+

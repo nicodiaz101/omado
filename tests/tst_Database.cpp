@@ -148,7 +148,11 @@ private slots:
             // 4. Solo reminder_at
             QVERIFY(q.exec(QStringLiteral("INSERT INTO tasks VALUES ('t-rem-only','custom-list-1','Rem only','',0,0,'normal',NULL,'2026-12-27T11:30:00',0,'none',3,'2026-09-02T10:00:00Z',NULL,NULL,NULL,NULL)")));
 
+            // 5. Tarea cuya lista no existe (debe reasignarse al Inbox, sin perderse)
+            QVERIFY(q.exec(QStringLiteral("INSERT INTO tasks VALUES ('t-ghost-list','ghost-list','Ghost list','',0,0,'normal',NULL,NULL,0,'none',4,'2026-09-02T10:00:00Z',NULL,NULL,NULL,NULL)")));
             QVERIFY(q.exec(QStringLiteral("INSERT INTO task_steps VALUES ('s-1','t-same-day','Step 1',0,0,'r-s1','2026-09-02T10:00:00Z',NULL)")));
+            // Paso huérfano (su tarea no existe): debe descartarse sin romper la migración
+            QVERIFY(q.exec(QStringLiteral("INSERT INTO task_steps VALUES ('s-orphan','ghost-task','Orphan',0,0,NULL,'2026-09-02T10:00:00Z',NULL)")));
             v7.close();
         }
         QSqlDatabase::removeDatabase(QStringLiteral("v7_fixture"));
@@ -170,9 +174,12 @@ private slots:
 
         // 0 tareas/pasos perdidos
         QVERIFY(q.exec(QStringLiteral("SELECT COUNT(*) FROM tasks")) && q.next());
-        QCOMPARE(q.value(0).toInt(), 4);
+        QCOMPARE(q.value(0).toInt(), 5);
         QVERIFY(q.exec(QStringLiteral("SELECT COUNT(*) FROM task_steps")) && q.next());
         QCOMPARE(q.value(0).toInt(), 1);
+        q.prepare(QStringLiteral("SELECT list_id FROM tasks WHERE id = 't-ghost-list'"));
+        QVERIFY(q.exec() && q.next());
+        QCOMPARE(q.value(0).toString(), QString::fromLatin1(TaskList::kInboxListId));
 
         // default-tasks reasignado a UUID canónico
         q.prepare(QStringLiteral("SELECT list_id, due_at, due_has_time FROM tasks WHERE id = 't-due-only'"));

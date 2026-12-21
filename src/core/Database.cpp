@@ -803,7 +803,7 @@ bool Database::migrateToV8(const QString &dbPath, int preMigrationVersion) {
     {
         QSqlQuery readTasks(m_db);
         if (!readTasks.exec(QStringLiteral(
-                "SELECT id, list_id, title, body, is_completed, is_my_day, importance, due_date, "
+                "SELECT id, CASE WHEN list_id IN (SELECT id FROM task_lists) THEN list_id ELSE 'default-tasks' END, title, body, is_completed, is_my_day, importance, due_date, "
                 "reminder_at, reminded, recurrence, sort_order, created_at, updated_at, completed_at FROM tasks"))) {
             return failAndRollback();
         }
@@ -932,7 +932,7 @@ bool Database::migrateToV8(const QString &dbPath, int preMigrationVersion) {
     // 7. Migrar task_steps
     {
         QSqlQuery readSteps(m_db);
-        if (!readSteps.exec(QStringLiteral("SELECT id, task_id, title, is_completed, sort_order, updated_at FROM task_steps"))) {
+        if (!readSteps.exec(QStringLiteral("SELECT id, task_id, title, is_completed, sort_order, updated_at FROM task_steps WHERE task_id IN (SELECT id FROM tasks)"))) {
             return failAndRollback();
         }
         QSqlQuery insStep(m_db);
