@@ -3,6 +3,7 @@
 #include "NotificationService.h"
 #include <QFutureWatcher>
 #include <QPointer>
+#include <QTime>
 #include <QVariantMap>
 #include <QStringList>
 #include <QDebug>
@@ -15,7 +16,12 @@ ReminderService::ReminderService(LocalRepository *repo,
     , m_notifier(notifier)
     , m_timer(new QTimer(this))
 {
-    connect(m_timer, &QTimer::timeout, this, &ReminderService::checkReminders);
+    m_timer->setSingleShot(true);
+    connect(m_timer, &QTimer::timeout, this, [this]() {
+        if (!m_running) return;
+        checkReminders();
+        scheduleNextCheck();
+    });
 
     if (m_notifier) {
         connect(m_notifier, &NotificationService::actionInvoked,
@@ -25,23 +31,41 @@ ReminderService::ReminderService(LocalRepository *repo,
     }
 }
 
+int ReminderService::msUntilNextMinuteBoundary(const QDateTime &nowUtc) {
+    const QTime t = nowUtc.toUTC().time();
+    const int msIntoMinute = t.second() * 1000 + t.msec();
+    // Colchón de 50 ms tras el inicio del minuto (:00.050) para evitar perder el disparo por jitter del SO.
+    return qMax(250, 60'050 - msIntoMinute);
+}
+
+void ReminderService::scheduleNextCheck() {
+    if (!m_running) return;
+    const int delayMs = (m_intervalMs == kDefaultCheckIntervalMs)
+        ? msUntilNextMinuteBoundary(QDateTime::currentDateTimeUtc())
+        : qMax(10, m_intervalMs);
+    m_timer->start(delayMs);
+}
+
 void ReminderService::start(int intervalMs) {
-    if (!m_timer->isActive()) {
-        m_timer->start(intervalMs);
-        qDebug() << "[ReminderService] Iniciado con intervalo de" << intervalMs << "ms";
+    if (!m_running) {
+        m_running = true;
+        m_intervalMs = intervalMs;
+        qDebug() << "[ReminderService] Iniciado con intervalo de" << intervalMs << "ms (alineado al minuto)";
         checkReminders();
+        scheduleNextCheck();
     }
 }
 
 void ReminderService::stop() {
-    if (m_timer->isActive()) {
+    if (m_running || m_timer->isActive()) {
+        m_running = false;
         m_timer->stop();
         qDebug() << "[ReminderService] Detenido";
     }
 }
 
 bool ReminderService::isRunning() const {
-    return m_timer->isActive();
+    return m_running;
 }
 
 QString ReminderService::formatNotificationBody(const Task &task) const {

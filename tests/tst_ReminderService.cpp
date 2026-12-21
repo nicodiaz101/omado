@@ -1,4 +1,6 @@
 #include <QtTest>
+#include <QDateTime>
+#include <QTimeZone>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include "core/Database.h"
@@ -160,6 +162,17 @@ private slots:
         // Limpieza
         m_repo->deleteTask(created.id).result();
         m_repo->deleteList(list.id).result();
+    }
+
+    void testMinuteBoundaryAlignment() {
+        const QDateTime dt54(QDate(2026, 12, 21), QTime(16, 36, 54, 0), QTimeZone::UTC);
+        QCOMPARE(ReminderService::msUntilNextMinuteBoundary(dt54), 6050);
+
+        const QDateTime dt00(QDate(2026, 12, 21), QTime(16, 37, 0, 0), QTimeZone::UTC);
+        QCOMPARE(ReminderService::msUntilNextMinuteBoundary(dt00), 60050);
+
+        const QDateTime dt59(QDate(2026, 12, 21), QTime(16, 37, 59, 950), QTimeZone::UTC);
+        QCOMPARE(ReminderService::msUntilNextMinuteBoundary(dt59), 250);
     }
 };
 

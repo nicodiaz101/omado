@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QDateTime>
 #include <QTimer>
 #include <QHash>
 #include "models/Task.h"
@@ -21,6 +22,8 @@ public:
     void stop();
     bool isRunning() const;
 
+    static int msUntilNextMinuteBoundary(const QDateTime &nowUtc);
+
 public slots:
     void checkReminders();
 
@@ -34,10 +37,13 @@ signals:
 
 private:
     QString formatNotificationBody(const Task &task) const;
+    void scheduleNextCheck();
 
     LocalRepository     *m_repository;
     NotificationService *m_notifier;
     QTimer              *m_timer;
+    int                  m_intervalMs = kDefaultCheckIntervalMs;
+    bool                 m_running = false;
     bool                 m_isChecking = false;
 
     // Mapeo de Notification ID -> Task ID
