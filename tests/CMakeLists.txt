@@ -9,8 +9,6 @@ set(TEST_TARGETS
     tst_NotificationService
     tst_ReminderService
     tst_DaemonService
-    tst_AuthManager
-    tst_GraphClient
     tst_SyncEngine
     tst_TaskModel
     tst_TaskListModel

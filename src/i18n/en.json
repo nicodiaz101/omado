@@ -177,5 +177,7 @@
     "Check for updates": "Check for updates",
     "Update now": "Update now",
     "Update to v%1": "Update to v%1",
-    "Restart OmaDo": "Restart OmaDo"
+    "Restart OmaDo": "Restart OmaDo",
+    "Local · Mesh": "Local · Mesh",
+    "Sync with mesh peers": "Sync with mesh peers"
 }

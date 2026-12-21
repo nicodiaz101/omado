@@ -4,7 +4,6 @@ import QtQuick.Layouts
 import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
 import OmaDo.Sync 1.0
-import OmaDo.Auth 1.0
 import OmaDo.Updater 1.0
 import "components"
 
@@ -27,24 +26,8 @@ ApplicationWindow {
         id: quickAddGuideDialog
     }
 
-    MsToDoDeprecationDialog {
-        id: msDeprecationStartupDialog
-        mode: "startup"
-    }
-
-    MsToDoDeprecationDialog {
-        id: msLoginDialog
-        mode: "login"
-    }
-
     UpdateDialog {
         id: updateDialog
-    }
-
-    Component.onCompleted: {
-        if (AuthManager.shouldShowMsToDoDeprecationNotice) {
-            msDeprecationStartupDialog.open()
-        }
     }
 
     Rectangle {
@@ -59,8 +42,6 @@ ApplicationWindow {
             SidePanel {
                 Layout.fillHeight: true
                 Layout.preferredWidth: 240
-                onRequestMsLogin: msLoginDialog.open()
-                onRequestDeprecationInfo: msDeprecationStartupDialog.open()
                 onRequestUpdates: updateDialog.open()
             }
 
@@ -82,7 +63,6 @@ ApplicationWindow {
 
     function isTextEntryFocused() {
         if (helpOverlay.visible || quickAddGuideDialog.visible ||
-            msDeprecationStartupDialog.visible || msLoginDialog.visible ||
             updateDialog.visible) {
             return true
         }
@@ -94,11 +74,7 @@ ApplicationWindow {
     // Keyboard Shortcuts for full productivity
     Shortcut {
         sequence: "Ctrl+R"
-        onActivated: {
-            if (AuthManager.isAuthenticated) {
-                SyncEngine.syncNow()
-            }
-        }
+        onActivated: SyncEngine.syncNow()
     }
 
     Shortcut {
@@ -121,14 +97,6 @@ ApplicationWindow {
             }
             if (quickAddGuideDialog.visible) {
                 quickAddGuideDialog.close()
-                return
-            }
-            if (msLoginDialog.visible) {
-                msLoginDialog.close()
-                return
-            }
-            if (msDeprecationStartupDialog.visible) {
-                msDeprecationStartupDialog.close()
                 return
             }
             if (updateDialog.visible) {

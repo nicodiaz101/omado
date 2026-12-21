@@ -1,6 +1,17 @@
 #include "KeychainStore.h"
 #include <qt6keychain/keychain.h>
 #include <QDebug>
+#include <memory>
+
+namespace {
+constexpr const char *kLegacyMicrosoftKeys[] = {
+    "ms_access_token",
+    "ms_refresh_token",
+    "ms_token_expiry",
+    "ms_user_email",
+    "ms_user_name",
+};
+} // namespace
 
 KeychainStore::KeychainStore(QObject *parent)
     : KeychainStore(QStringLiteral("io.omarchy.OmaDo"), parent) {}
@@ -13,7 +24,7 @@ void KeychainStore::writeKey(const QString &key, const QString &value, std::func
     job->setAutoDelete(true);
     job->setKey(key);
     job->setTextData(value);
-    
+
     connect(job, &QKeychain::Job::finished, this, [job, callback]() {
         if (job->error()) {
             qWarning() << "[KeychainStore] Error writing key:" << job->key() << job->errorString();
@@ -29,7 +40,7 @@ void KeychainStore::readKey(const QString &key, std::function<void(const QString
     auto *job = new QKeychain::ReadPasswordJob(m_serviceName, this);
     job->setAutoDelete(true);
     job->setKey(key);
-    
+
     connect(job, &QKeychain::Job::finished, this, [job, callback]() {
         if (job->error()) {
             if (job->error() != QKeychain::EntryNotFound) {
@@ -47,7 +58,7 @@ void KeychainStore::deleteKey(const QString &key, std::function<void(bool succes
     auto *job = new QKeychain::DeletePasswordJob(m_serviceName, this);
     job->setAutoDelete(true);
     job->setKey(key);
-    
+
     connect(job, &QKeychain::Job::finished, this, [job, callback]() {
         if (job->error() && job->error() != QKeychain::EntryNotFound) {
             qWarning() << "[KeychainStore] Error deleting key:" << job->key() << job->errorString();
@@ -59,16 +70,23 @@ void KeychainStore::deleteKey(const QString &key, std::function<void(bool succes
     job->start();
 }
 
+void KeychainStore::purgeLegacyMicrosoftCredentials(std::function<void()> callback) {
+    constexpr int kCount = static_cast<int>(sizeof(kLegacyMicrosoftKeys) / sizeof(kLegacyMicrosoftKeys[0]));
+    auto remaining = std::make_shared<int>(kCount);
+    for (const char *key : kLegacyMicrosoftKeys) {
+        deleteKey(QLatin1String(key), [remaining, callback](bool) {
+            (*remaining)--;
+            if (*remaining <= 0 && callback) {
+                callback();
+            }
+        });
+    }
+}
+
 void KeychainStore::clearAll(std::function<void()> callback) {
-    deleteKey(QLatin1String(kKeyAccessToken), [this, callback](bool) {
-        deleteKey(QLatin1String(kKeyRefreshToken), [this, callback](bool) {
-            deleteKey(QLatin1String(kKeyTokenExpiry), [this, callback](bool) {
-                deleteKey(QLatin1String(kKeyUserEmail), [this, callback](bool) {
-                    deleteKey(QLatin1String(kKeyUserName), [callback](bool) {
-                        if (callback) callback();
-                    });
-                });
-            });
+    deleteKey(QLatin1String(kKeyMeshGroupMasterKey), [this, callback](bool) {
+        deleteKey(QLatin1String(kKeyDeviceIdentityPrivKey), [this, callback](bool) {
+            purgeLegacyMicrosoftCredentials(callback);
         });
     });
 }

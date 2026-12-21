@@ -4,7 +4,6 @@
 #include <QVariantMap>
 #include "LocalRepository.h"
 
-class GraphClient;
 class SyncEngine;
 
 class TaskModel : public QAbstractListModel {
@@ -36,13 +35,12 @@ public:
         CompletedStepsCountRole
     };
     
-    explicit TaskModel(LocalRepository *repo, GraphClient *graph = nullptr, SyncEngine *sync = nullptr, QObject *parent = nullptr);
+    explicit TaskModel(LocalRepository *repo, SyncEngine *sync = nullptr, QObject *parent = nullptr);
     
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    void setGraphClient(GraphClient *graph) { m_graph = graph; }
     void setSyncEngine(SyncEngine *sync) { m_sync = sync; }
 
     QString currentListId() const { return m_currentListId; }
@@ -111,7 +109,6 @@ signals:
 
 private:
     LocalRepository *m_repo = nullptr;
-    GraphClient     *m_graph = nullptr;
     SyncEngine      *m_sync = nullptr;
     QString m_currentListId;
     int m_selectedIndex = -1;

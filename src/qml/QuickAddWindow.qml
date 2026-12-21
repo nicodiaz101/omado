@@ -3,7 +3,6 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
-import OmaDo.Auth 1.0
 import OmaDo.Sync 1.0
 import "components"
 
@@ -46,7 +45,7 @@ ApplicationWindow {
             if (!quickAddWindow.awaitingPersist) return
             closeFallbackTimer.stop()
             quickAddWindow.awaitingPersist = false
-            if (taskId !== "" && AuthManager.isAuthenticated) {
+            if (taskId !== "") {
                 SyncEngine.syncNow()
             }
             quickAddWindow.close()

@@ -52,8 +52,6 @@
     </method>
     <method name="RequestSync">
     </method>
-    <method name="NotifyAuthChanged">
-    </method>
     <method name="GetUpdateStatus">
       <arg type="s" direction="out"/>
     </method>

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-VERSION="2.0.3"
+VERSION="3.0.0"
 
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
@@ -25,7 +25,7 @@ if [ ${#MISSING_DEPS[@]} -ne 0 ]; then
     echo -e "${YELLOW}Faltan dependencias para compilar: ${MISSING_DEPS[*]}${NC}"
     if command -v pacman &> /dev/null; then
         echo -e "${BLUE}Instalando dependencias con pacman...${NC}"
-        sudo pacman -S --needed --noconfirm cmake gcc git qt6-base qt6-declarative qt6-svg qtkeychain-qt6
+        sudo pacman -S --needed --noconfirm cmake gcc git qt6-base qt6-declarative qt6-svg qtkeychain-qt6 openssl qrencode
     else
         echo -e "${RED}Por favor instalá las dependencias necesarias antes de continuar.${NC}"
         exit 1
@@ -72,6 +72,15 @@ else
         systemctl --user daemon-reload 2>/dev/null || true
         systemctl --user enable --now omado.service 2>/dev/null || true
         echo -e "${GREEN}✓ Servicio systemd de usuario (omado.service) activado.${NC}"
+    fi
+
+    # Optional LAN firewall rules for OmaDo v3 P2P mesh (47831/tcp + mDNS 5353/udp) if ufw is active
+    if command -v ufw &> /dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+        echo -e "${YELLOW}ℹ Se detectó ufw activo. Para sincronizar en LAN (malla P2P OmaDo v3), ejecuta:${NC}"
+        echo -e "  sudo ufw allow from 192.168.0.0/16 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+        echo -e "  sudo ufw allow from 10.0.0.0/8 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+        echo -e "  sudo ufw allow from 172.16.0.0/12 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+        echo -e "  sudo ufw allow from 192.168.0.0/16 to any port 5353 proto udp comment 'OmaDo mDNS LAN'"
     fi
 
     # Configure Hyprland floating window rule if Omarchy/Hyprland config exists

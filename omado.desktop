@@ -3,13 +3,13 @@ Type=Application
 Name=OmaDo
 GenericName=Task Manager
 GenericName[es]=Gestor de Tareas
-Comment=Lightweight native task manager with Microsoft To Do sync for Omarchy
-Comment[es]=Gestor nativo y ligero de tareas con sincronización de Microsoft To Do para Omarchy
+Comment=Lightweight native local-first task manager with P2P LAN sync for Omarchy
+Comment[es]=Gestor nativo y ligero de tareas local-first con sincronización P2P LAN para Omarchy
 Exec=omado
 Icon=omado
 Terminal=false
 Categories=Office;ProjectManagement;Utility;
-Keywords=todo;tasks;todoist;microsoft;reminders;omado;
+Keywords=todo;tasks;reminders;p2p;lan;omado;
 StartupWMClass=omado
 Actions=QuickAdd;
 

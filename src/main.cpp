@@ -4,8 +4,6 @@
 #include "core/ReminderService.h"
 #include "core/DaemonService.h"
 #include "core/KeychainStore.h"
-#include "core/AuthManager.h"
-#include "models/GraphClient.h"
 #include "core/SyncEngine.h"
 #include "models/LocalRepository.h"
 #include "models/TaskListModel.h"
@@ -20,6 +18,7 @@
 #include <QCommandLineParser>
 #include <QCommandLineOption>
 #include <QIcon>
+#include <QStandardPaths>
 #include <QtDBus/QDBusConnection>
 #include <QtDBus/QDBusMessage>
 #include <QtDBus/QDBusContext>
@@ -134,7 +133,7 @@ int main(int argc, char *argv[])
             quickAddInitialText = textParts.join(QLatin1Char(' '));
             break;
         } else if (arg == "--version" || arg == "-v") {
-            QTextStream(stdout) << "OmaDo v2.0.3 (Omarchy 4.5)" << Qt::endl;
+            QTextStream(stdout) << "OmaDo v3.0.0 (Omarchy 4.5)" << Qt::endl;
             return 0;
         } else if (arg == "--help" || arg == "-h") {
             QTextStream(stdout) << "Uso: omado [opciones] [comando]\n\n"
@@ -165,7 +164,7 @@ int main(int argc, char *argv[])
         QCoreApplication app(argc, argv);
         app.setOrganizationName("omacom-io");
         app.setApplicationName("OmaDo");
-        app.setApplicationVersion("2.0.3");
+        app.setApplicationVersion("3.0.0");
 
         Database db;
         if (!db.initialize()) {
@@ -180,7 +179,7 @@ int main(int argc, char *argv[])
         QCoreApplication app(argc, argv);
         app.setOrganizationName("omacom-io");
         app.setApplicationName("OmaDo");
-        app.setApplicationVersion("2.0.3");
+        app.setApplicationVersion("3.0.0");
 
         // Instalar traductor en vivo para notificaciones localizadas desde el daemon
         Translator daemonTranslator(nullptr, &app);
@@ -198,42 +197,28 @@ int main(int argc, char *argv[])
         reminderService.start();
 
         KeychainStore keychain;
-        AuthManager authManager(&keychain);
-        GraphClient graphClient(&authManager);
-        SyncEngine syncEngine(&authManager, &graphClient, &repo);
+        if (!QStandardPaths::isTestModeEnabled()) {
+            keychain.purgeLegacyMicrosoftCredentials();
+        }
+        SyncEngine syncEngine(&repo, true);
 
         DaemonService daemonService(&repo);
         UpdateService updateService(&syncEngine);
         daemonService.setUpdateService(&updateService);
         QObject::connect(&reminderService, &ReminderService::reminderActionProcessed,
-                         &daemonService, [&daemonService, &authManager, &syncEngine](const QString &taskId, const QString &actionKey) {
+                         &daemonService, [&daemonService, &syncEngine](const QString &taskId, const QString &actionKey) {
             Q_UNUSED(taskId);
             Q_UNUSED(actionKey);
             emit daemonService.TodayTasksChanged();
             emit daemonService.TasksChanged(QString());
-            if (authManager.isAuthenticated()) {
-                syncEngine.scheduleSync(1000);
-            }
+            syncEngine.scheduleSync(1000);
         });
         // Solo mutaciones locales reales disparan sincronización (nunca TasksChanged emitido tras syncFinished)
-        QObject::connect(&daemonService, &DaemonService::LocalDataChanged, &syncEngine, [&authManager, &syncEngine]() {
-            if (authManager.isAuthenticated()) {
-                syncEngine.scheduleSync(1000);
-            }
+        QObject::connect(&daemonService, &DaemonService::LocalDataChanged, &syncEngine, [&syncEngine]() {
+            syncEngine.scheduleSync(1000);
         });
         QObject::connect(&daemonService, &DaemonService::SyncRequested, &syncEngine, &SyncEngine::syncNow);
         QObject::connect(&daemonService, &DaemonService::SyncScheduled, &syncEngine, &SyncEngine::scheduleSync);
-        QObject::connect(&daemonService, &DaemonService::AuthChangedRequested, &authManager, [&authManager, &syncEngine]() {
-            authManager.checkSavedCredentials([&authManager, &syncEngine](bool ok) {
-                if (!ok) {
-                    authManager.clearMemorySession();
-                    syncEngine.stopPeriodicSync();
-                } else {
-                    syncEngine.startPeriodicSync();
-                    syncEngine.scheduleSync(200);
-                }
-            });
-        });
         QObject::connect(&syncEngine, &SyncEngine::syncStarted, &daemonService, &DaemonService::SyncStarted);
         QObject::connect(&syncEngine, &SyncEngine::syncFinished, &daemonService, [&daemonService](bool success, const QString &message) {
             emit daemonService.SyncFinished(success, message);
@@ -255,7 +240,7 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     app.setOrganizationName("omacom-io");
     app.setApplicationName("OmaDo");
-    app.setApplicationVersion("2.0.3");
+    app.setApplicationVersion("3.0.0");
     app.setDesktopFileName(QStringLiteral("omado"));
     QIcon appIcon = QIcon::fromTheme(QStringLiteral("omado"), QIcon(QStringLiteral(":/OmaDo/icons/omado.svg")));
     if (appIcon.isNull()) {
@@ -286,13 +271,11 @@ int main(int argc, char *argv[])
     }
 
     LocalRepository *repo = new LocalRepository(&app);
-    
-    KeychainStore *keychain = new KeychainStore(&app);
-    AuthManager *authManager = new AuthManager(keychain, &app);
-    SyncEngine *syncEngine = new SyncEngine(authManager, nullptr, repo, &app);
 
-    TaskListModel *listModel = new TaskListModel(repo, nullptr, syncEngine, &app);
-    TaskModel *taskModel = new TaskModel(repo, nullptr, syncEngine, &app);
+    SyncEngine *syncEngine = new SyncEngine(repo, false, &app);
+
+    TaskListModel *listModel = new TaskListModel(repo, syncEngine, &app);
+    TaskModel *taskModel = new TaskModel(repo, syncEngine, &app);
 
     QObject::connect(listModel, &QAbstractItemModel::modelReset, taskModel, &TaskModel::refreshCachedLists);
     QObject::connect(listModel, &QAbstractItemModel::rowsInserted, taskModel, &TaskModel::refreshCachedLists);
@@ -330,7 +313,6 @@ int main(int argc, char *argv[])
 
     qmlRegisterSingletonInstance("OmaDo.Models", 1, 0, "TaskListModel", listModel);
     qmlRegisterSingletonInstance("OmaDo.Models", 1, 0, "TaskModel", taskModel);
-    qmlRegisterSingletonInstance("OmaDo.Auth", 1, 0, "AuthManager", authManager);
     qmlRegisterSingletonInstance("OmaDo.Sync", 1, 0, "SyncEngine", syncEngine);
 
     UpdateService *updateService = new UpdateService(syncEngine, &app);

@@ -92,7 +92,7 @@ jobs:
           url="https://github.com/nicodiaz101/omado"
           license=('GPL-3.0-or-later')
           install=omado.install
-          depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qtkeychain-qt6' 'openssl')
+          depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qtkeychain-qt6' 'openssl' 'qrencode')
           provides=('omado' 'omado-git')
           conflicts=('omado' 'omado-git')
           replaces=('omado-git')

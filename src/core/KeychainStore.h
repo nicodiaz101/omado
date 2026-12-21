@@ -14,13 +14,11 @@ public:
     void readKey(const QString &key, std::function<void(const QString &value, bool success)> callback);
     void deleteKey(const QString &key, std::function<void(bool success)> callback = nullptr);
 
+    void purgeLegacyMicrosoftCredentials(std::function<void()> callback = nullptr);
     void clearAll(std::function<void()> callback = nullptr);
 
-    static constexpr const char *kKeyAccessToken = "ms_access_token";
-    static constexpr const char *kKeyRefreshToken = "ms_refresh_token";
-    static constexpr const char *kKeyTokenExpiry = "ms_token_expiry";
-    static constexpr const char *kKeyUserEmail = "ms_user_email";
-    static constexpr const char *kKeyUserName = "ms_user_name";
+    static constexpr const char *kKeyMeshGroupMasterKey = "mesh_group_master_key";
+    static constexpr const char *kKeyDeviceIdentityPrivKey = "device_identity_privkey";
 
 private:
     QString m_serviceName;

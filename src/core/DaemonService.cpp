@@ -176,11 +176,6 @@ void DaemonService::RequestSync() {
     emit SyncRequested();
 }
 
-void DaemonService::NotifyAuthChanged() {
-    qDebug() << "[DaemonService] Notificación de cambio de sesión recibida vía D-Bus";
-    emit AuthChangedRequested();
-}
-
 QString DaemonService::CreateTaskFromNaturalText(const QString &rawInput, bool addToMyDay) {
     if (!m_repository || rawInput.trimmed().isEmpty() || rawInput.length() > 1024) {
         return QString();

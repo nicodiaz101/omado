@@ -3,7 +3,6 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
-import OmaDo.Auth 1.0
 import OmaDo.Sync 1.0
 import OmaDo.Updater 1.0
 import "components"
@@ -14,8 +13,6 @@ Rectangle {
     color: Theme.surface
 
     property string inlineRenameId: ""
-    signal requestMsLogin()
-    signal requestDeprecationInfo()
     signal requestUpdates()
 
     ColumnLayout {
@@ -330,7 +327,7 @@ Rectangle {
             Layout.fillWidth: true
         }
 
-        // Footer: Login / Sync / User Info
+        // Footer: Local-first / Mesh Sync Status & Menu
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 40
@@ -342,41 +339,27 @@ Rectangle {
                 anchors.rightMargin: 16
                 spacing: 8
 
-                // Indicator dot (Green when connected, Accent when authenticating)
                 Rectangle {
                     Layout.preferredWidth: 8
                     Layout.preferredHeight: 8
                     radius: 4
-                    color: AuthManager.isAuthenticated ? "#4CAF50" : (AuthManager.isAuthenticating ? Theme.accent : "transparent")
-                    visible: AuthManager.isAuthenticated || AuthManager.isAuthenticating
+                    color: SyncEngine.isSyncing ? Theme.accent : "#4CAF50"
                 }
 
                 Text {
                     Layout.fillWidth: true
-                    text: {
-                        if (AuthManager.isAuthenticating) {
-                            return qsTr("Connecting...")
-                        }
-                        if (AuthManager.isAuthenticated) {
-                            if (SyncEngine.isSyncing) return qsTr("Syncing...")
-                            return AuthManager.userEmail !== "" ? AuthManager.userEmail : (AuthManager.userName !== "" ? AuthManager.userName : qsTr("Connected"))
-                        }
-                        return qsTr("Log in on MS To Do")
-                    }
+                    text: SyncEngine.isSyncing ? qsTr("Syncing...") : qsTr("Local · Mesh")
                     textFormat: Text.PlainText
-                    color: AuthManager.isAuthenticated ? Theme.foreground : Theme.accent
-                    opacity: AuthManager.isAuthenticated ? 0.8 : 1.0
+                    color: Theme.foreground
+                    opacity: 0.8
                     font.family: "iA Writer Mono"
                     font.pixelSize: 11
-                    font.bold: !AuthManager.isAuthenticated
                     elide: Text.ElideRight
                 }
 
-                // Sync button when authenticated
                 Item {
                     Layout.preferredWidth: 20
                     Layout.preferredHeight: 20
-                    visible: AuthManager.isAuthenticated
 
                     AppIcon {
                         anchors.centerIn: parent
@@ -391,9 +374,7 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            SyncEngine.syncNow()
-                        }
+                        onClicked: SyncEngine.syncNow()
                     }
                 }
             }
@@ -403,17 +384,11 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (AuthManager.isAuthenticated) {
-                        userMenu.open()
-                    } else if (!AuthManager.isAuthenticating) {
-                        root.requestMsLogin()
-                    }
-                }
+                onClicked: syncMenu.open()
             }
 
             Popup {
-                id: userMenu
+                id: syncMenu
                 x: 8
                 y: -height - 8
                 width: root.width - 16
@@ -432,41 +407,6 @@ Rectangle {
                 ColumnLayout {
                     width: parent.width
                     spacing: 3
-
-                    // Header with account email
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.leftMargin: 8
-                        Layout.rightMargin: 8
-                        Layout.topMargin: 4
-                        Layout.bottomMargin: 2
-                        spacing: 2
-
-                        Text {
-                            text: qsTr("Microsoft Account")
-                            color: Theme.foreground
-                            opacity: 0.45
-                            font.family: "iA Writer Mono"
-                            font.pixelSize: 10
-                            font.bold: true
-                            font.capitalization: Font.AllUppercase
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: AuthManager.userEmail !== "" ? AuthManager.userEmail : (AuthManager.userName !== "" ? AuthManager.userName : qsTr("Connected"))
-                            textFormat: Text.PlainText
-                            color: Theme.foreground
-                            font.family: "iA Writer Mono"
-                            font.pixelSize: 12
-                            font.bold: true
-                            elide: Text.ElideRight
-                        }
-                    }
-
-                    SectionSeparator {
-                        Layout.fillWidth: true
-                    }
 
                     // Sync now action
                     Rectangle {
@@ -510,7 +450,7 @@ Rectangle {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                userMenu.close()
+                                syncMenu.close()
                                 SyncEngine.syncNow()
                             }
                         }
@@ -554,90 +494,9 @@ Rectangle {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                userMenu.close()
+                                syncMenu.close()
                                 root.requestUpdates()
                                 Updater.checkForUpdates(true)
-                            }
-                        }
-                    }
-
-                    // Deprecation notice info action
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 32
-                        radius: 6
-                        color: mouseAreaMenuDeprecation.containsMouse ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.10) : "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            spacing: 8
-
-                            AppIcon {
-                                name: "alert-triangle"
-                                size: 13
-                                color: Theme.accent
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: qsTr("MS To Do deprecation info")
-                                color: Theme.accent
-                                font.family: "iA Writer Mono"
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        MouseArea {
-                            id: mouseAreaMenuDeprecation
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                userMenu.close()
-                                root.requestDeprecationInfo()
-                            }
-                        }
-                    }
-
-                    // Log out action
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 32
-                        radius: 6
-                        color: mouseAreaMenuLogout.containsMouse ? Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.12) : "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            spacing: 8
-
-                            AppIcon {
-                                name: "close"
-                                size: 14
-                                color: Theme.error
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: qsTr("Log out")
-                                color: Theme.error
-                                font.family: "iA Writer Mono"
-                                font.pixelSize: 12
-                            }
-                        }
-
-                        MouseArea {
-                            id: mouseAreaMenuLogout
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                userMenu.close()
-                                AuthManager.logout()
                             }
                         }
                     }

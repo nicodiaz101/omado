@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(omado VERSION 2.0.3 LANGUAGES CXX)
+project(omado VERSION 3.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +10,8 @@ set(CMAKE_AUTORCC ON)
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Network Sql DBus Concurrent)
 find_package(Qt6Keychain REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_path(QRENCODE_INCLUDE_DIR qrencode.h REQUIRED)
+find_library(QRENCODE_LIBRARY qrencode REQUIRED)
 
 if(COMMAND qt_policy)
     qt_policy(SET QTP0001 OLD)
@@ -23,8 +25,6 @@ add_library(omado_lib STATIC
     src/core/ReminderService.cpp
     src/core/DaemonService.cpp
     src/core/KeychainStore.cpp
-    src/core/AuthManager.cpp
-    src/models/GraphClient.cpp
     src/core/SyncEngine.cpp
     src/models/LocalRepository.cpp
     src/models/TaskListModel.cpp
@@ -91,7 +91,7 @@ qt_add_resources(omado_lib "omado_i18n"
         src/i18n/zh-CN.json
         src/i18n/zh-TW.json
 )
-target_include_directories(omado_lib PUBLIC src/)
+target_include_directories(omado_lib PUBLIC src/ ${QRENCODE_INCLUDE_DIR})
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(omado_lib PUBLIC -Wall -Wextra -fstack-protector-strong -Wformat -Wformat-security
         $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2>
@@ -102,6 +102,7 @@ target_link_libraries(omado_lib PUBLIC
     Qt6::Core Qt6::Gui Qt6::Quick Qt6::Network Qt6::Sql Qt6::DBus Qt6::Concurrent
     Qt6Keychain::Qt6Keychain
     OpenSSL::Crypto
+    ${QRENCODE_LIBRARY}
 )
 
 qt_add_executable(omado src/main.cpp)
@@ -130,7 +131,6 @@ qt_add_qml_module(omado
         src/qml/components/MyDaySuggestionsPopup.qml
         src/qml/components/ShortcutHelpOverlay.qml
         src/qml/components/QuickAddGuideDialog.qml
-        src/qml/components/MsToDoDeprecationDialog.qml
         src/qml/components/UpdateDialog.qml
     RESOURCES
         fonts/iAWriterMono-Regular.ttf

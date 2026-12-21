@@ -1,6 +1,6 @@
 # SPECS.md — Especificaciones Técnicas de OmaDo
-> Cliente nativo de tareas para Omarchy (Quattro / 4.5+), con sincronización opcional con Microsoft To Do / Samsung Reminders
-> **Stack:** C++17 · Qt 6 · QML/Qt Quick · CMake 3.21+ · **Versión:** 2.0.0
+> Cliente nativo de tareas para Omarchy (Quattro / 4.5+), local-first con sincronización en malla P2P LAN cifrada E2E
+> **Stack:** C++17 · Qt 6 · QML/Qt Quick · OpenSSL::Crypto · libqrencode · CMake 3.21+ · **Versión:** 3.0.0
 
 ---
 
@@ -742,6 +742,8 @@ Plugin QML independiente (`~/.config/omarchy/plugins/omado.panel/` / repositorio
 | `qt6-svg` | Renderizado de iconos SVG monocromáticos | ✅ Sí |
 | `libsecret` / `gnome-keyring` | Secret Service API | ✅ Sí |
 | `qtkeychain-qt6` | Wrapper Qt6 para libsecret | Instalar via pacman |
+| `openssl` | `OpenSSL::Crypto` (Ed25519, X25519, HKDF-SHA256, AES-256-GCM, updater) | ✅ Sí |
+| `qrencode` | Generación nativa de QR de malla P2P | Instalar via pacman |
 
 - **Arquitecturas soportadas en `PKGBUILD`:** `arch=('x86_64' 'aarch64')` (soporte nativo para PCs x86_64, Apple Silicon Mac y laptops ARM64 de Omarchy 4.5).
 
@@ -751,7 +753,7 @@ Plugin QML independiente (`~/.config/omarchy/plugins/omado.panel/` / repositorio
 
 ```cmake
 cmake_minimum_required(VERSION 3.21)
-project(omado VERSION 2.0.0 LANGUAGES CXX)
+project(omado VERSION 3.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -761,6 +763,9 @@ set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Network Sql DBus Concurrent)
 find_package(Qt6Keychain REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_path(QRENCODE_INCLUDE_DIR qrencode.h REQUIRED)
+find_library(QRENCODE_LIBRARY qrencode REQUIRED)
 ```
 
 ---

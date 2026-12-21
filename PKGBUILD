@@ -1,8 +1,8 @@
 # Maintainer: Nicolas Diaz <nico.d5155@outlook.com.ar>
 pkgname=omado-git
-pkgver=2.0.3.r0.0000000
+pkgver=3.0.0.r0.0000000
 pkgrel=1
-pkgdesc="Ultra-lightweight native task manager with Microsoft To Do sync for Omarchy"
+pkgdesc="Ultra-lightweight native local-first P2P task manager for Omarchy"
 arch=('x86_64' 'aarch64')
 url="https://github.com/nicodiaz101/omado"
 license=('GPL-3.0-or-later')
@@ -13,6 +13,7 @@ depends=(
     'qt6-svg'
     'qtkeychain-qt6'
     'openssl'
+    'qrencode'
 )
 makedepends=(
     'git'
@@ -27,7 +28,7 @@ sha256sums=('SKIP')
 
 pkgver() {
     cd "$srcdir/omado"
-    printf "2.0.3.r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+    printf "3.0.0.r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {

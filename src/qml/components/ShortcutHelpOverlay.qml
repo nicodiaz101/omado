@@ -74,7 +74,7 @@ Dialog {
                 { key: "Ctrl + 1", desc: qsTr("Go to My Day") },
                 { key: "Ctrl + 2", desc: qsTr("Go to Schedule") },
                 { key: "Ctrl + 3", desc: qsTr("Go to Tasks") },
-                { key: "Ctrl + R", desc: qsTr("Sync with Microsoft To Do") },
+                { key: "Ctrl + R", desc: qsTr("Sync with mesh peers") },
                 { key: "Ctrl + Q", desc: qsTr("Quit application") },
                 { key: "?", desc: qsTr("Show this help dialog") }
             ]

@@ -1,6 +1,5 @@
 #include "TaskModel.h"
 #include "TaskListModel.h"
-#include "GraphClient.h"
 #include "../core/SyncEngine.h"
 #include "../core/TaskInputParser.h"
 #include <QUuid>
@@ -122,8 +121,8 @@ static bool compareTasksByDueDate(const Task &t1, const Task &t2) {
     return false;
 }
 
-TaskModel::TaskModel(LocalRepository *repo, GraphClient *graph, SyncEngine *sync, QObject *parent)
-    : QAbstractListModel(parent), m_repo(repo), m_graph(graph), m_sync(sync) {
+TaskModel::TaskModel(LocalRepository *repo, SyncEngine *sync, QObject *parent)
+    : QAbstractListModel(parent), m_repo(repo), m_sync(sync) {
     QSettings settings("omacom-io", "OmaDo");
     m_hideCompleted = settings.value("ui/hideCompleted", false).toBool();
     m_sortByDueDate = settings.value("ui/sortByDueDate", false).toBool();
@@ -334,7 +333,7 @@ void TaskModel::loadTasks() {
     } else if (m_currentListId == "special-schedule") {
         m_watcher.setFuture(m_repo->fetchScheduleTasks());
     } else if (m_currentListId == "special-tasks") {
-        // En MS To Do, Tasks es su propia lista por defecto (default-tasks), no todas las listas
+        // Tasks muestra su propia lista por defecto (default-tasks), no todas las listas
         m_watcher.setFuture(m_repo->fetchTasks("default-tasks"));
     } else if (!m_currentListId.isEmpty()) {
         m_watcher.setFuture(m_repo->fetchTasks(m_currentListId));

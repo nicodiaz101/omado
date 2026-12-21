@@ -65,7 +65,7 @@ private slots:
 
         translator.loadLanguage(QStringLiteral("fr"));
         QCOMPARE(translator.translate("", "Understood"), QStringLiteral("Compris"));
-        QVERIFY(translator.translate("", "Sign in with Microsoft To Do").contains(QStringLiteral("Microsoft To Do")));
+        QVERIFY(!translator.translate("", "My Day").isEmpty());
 
         translator.loadLanguage(QStringLiteral("de"));
         QCOMPARE(translator.translate("", "Understood"), QStringLiteral("Verstanden"));

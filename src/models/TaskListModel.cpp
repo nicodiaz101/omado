@@ -1,11 +1,10 @@
 #include "TaskListModel.h"
-#include "GraphClient.h"
 #include "../core/SyncEngine.h"
 #include <QUuid>
 #include <QRegularExpression>
 
-TaskListModel::TaskListModel(LocalRepository *repo, GraphClient *graph, SyncEngine *sync, QObject *parent)
-    : QAbstractListModel(parent), m_repo(repo), m_graph(graph), m_sync(sync) {
+TaskListModel::TaskListModel(LocalRepository *repo, SyncEngine *sync, QObject *parent)
+    : QAbstractListModel(parent), m_repo(repo), m_sync(sync) {
     connect(&m_watcher, &QFutureWatcher<QList<TaskList>>::finished, this, [this]() {
         beginResetModel();
         m_lists = m_watcher.result();

@@ -8,7 +8,7 @@
 ## PREÁMBULO
 
 OmaDo es un gestor de tareas nativo para Omarchy (Quattro / 4.5+) — local-first, con sincronización
-con MS To Do / Samsung Reminders opcional. Mismo ecosistema y filosofía que OmaWrite, OmaCalc, Omacut y Hype.
+en malla P2P LAN cifrada E2E (sin nube ni Microsoft To Do a partir de v3.0.0). Mismo ecosistema y filosofía que OmaWrite, OmaCalc, Omacut y Hype.
 
 El agente DEBE leer `SPECS.md` completo antes de escribir cualquier línea de código.
 
@@ -33,8 +33,11 @@ Solo se permite lo que figura aquí. Todo lo demás está prohibido por defecto.
 - `Qt6::Concurrent` — QtConcurrent::run para operaciones DB asíncronas
 - `Qt6::Test` — SOLO en target de tests, nunca en el binario principal
 
-**Única dependencia externa permitida:**
-- `Qt6Keychain` via `find_package(Qt6Keychain REQUIRED)` — solo para tokens OAuth2
+**Dependencias externas permitidas (v3.0.0):**
+- `Qt6Keychain` via `find_package(Qt6Keychain REQUIRED)` — para claves de grupo/identidad E2E de la malla P2P
+- `OpenSSL::Crypto` via `find_package(OpenSSL REQUIRED COMPONENTS Crypto)` — para primitivas criptográficas estándar (Ed25519, X25519, HKDF-SHA256, AES-256-GCM y verificación de firmas del auto-updater)
+- `libqrencode` via `find_path`/`find_library` — para renderizado nativo de códigos QR de emparejamiento de malla
+- mDNS/DNS-SD vía `Qt6::DBus` contra Avahi (`org.freedesktop.Avahi.Server2`), sin enlazar `libavahi-client` directo
 
 **Build:**
 - CMake 3.21+ exclusivamente (`arch=('x86_64' 'aarch64')` en `PKGBUILD`).
@@ -49,7 +52,7 @@ Solo se permite lo que figura aquí. Todo lo demás está prohibido por defecto.
 | JSON externos | nlohmann/json, rapidjson, jsoncpp | QJsonDocument (Qt6::Core) |
 | TOML externos | toml11, cpptoml | Parser manual con QRegularExpression |
 | HTTP externos | libcurl, cpp-httplib, Boost.Beast | QNetworkAccessManager |
-| Crypto externos | OpenSSL directo, libsodium, Botan | QCryptographicHash, QRandomGenerator |
+| Crypto externos | libsodium, Botan | `OpenSSL::Crypto` (`EVP`) y utilidades `Qt6::Core` |
 | Secret directo | libsecret.h directo | qtkeychain ÚNICAMENTE |
 | ORM / SQL | sqlpp11, SOCI, Qt ActiveRecord | QSqlQuery directa en LocalRepository |
 | Package managers C++ | Conan, vcpkg | CMake find_package nativo |
@@ -288,17 +291,17 @@ Text { font.family: "monospace" } // PROHIBIDO
 ## REGLA 8 — Seguridad: Tokens y Credenciales
 
 ```cpp
-// CORRECTO — solo qtkeychain
-auto *job = new QKeychain::WritePasswordJob("omado", this);
-job->setKey("ms_access_token");
-job->setTextData(token);
+// CORRECTO — solo qtkeychain (claves de malla P2P E2E en v3)
+auto *job = new QKeychain::WritePasswordJob("io.omarchy.OmaDo", this);
+job->setKey("mesh_group_master_key");
+job->setTextData(encodedKey);
 
-// CORRECTO — logging sin exponer el token
-qDebug() << "Token cargado, longitud:" << token.length();
+// CORRECTO — logging sin exponer claves
+qDebug() << "Clave de grupo cargada, longitud:" << encodedKey.length();
 
-// INCORRECTO — NUNCA loguear el token
-qDebug() << "Token:" << accessToken;              // PROHIBIDO
-qDebug() << "Token parcial:" << token.left(8);   // PROHIBIDO (ni parcial)
+// INCORRECTO — NUNCA loguear claves ni tokens
+qDebug() << "Key:" << encodedKey;                 // PROHIBIDO
+qDebug() << "Key parcial:" << encodedKey.left(8); // PROHIBIDO (ni parcial)
 ```
 
 Los tokens NUNCA pueden ir a: `QSettings`, archivos planos, variables de entorno, argumentos CLI.
@@ -454,7 +457,7 @@ El SidePanel SIEMPRE tiene exactamente esta estructura vertical:
 │  Lista custom 2          │
 │  + New List              │
 │                          │
-│ [Log in on MS To Do]     │  ← footer, pegado al bottom
+│ [Local · Mesh]           │  ← footer, pegado al bottom
 └──────────────────────────┘
 ```
 
