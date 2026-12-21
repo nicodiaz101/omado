@@ -177,9 +177,5 @@
     "Check for updates": "Buscar actualizaciones",
     "Update now": "Actualizar ahora",
     "Update to v%1": "Actualizar a v%1",
-    "Restart OmaDo": "Reiniciar OmaDo",
-    "↻ Restart": "↻ Reiniciar",
-    "↓ %1%": "↓ %1%",
-    "! Update": "! Actualizar",
-    "↑ v%1": "↑ v%1"
+    "Restart OmaDo": "Reiniciar OmaDo"
 }

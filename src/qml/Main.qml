@@ -76,7 +76,6 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 Layout.fillWidth: true
                 onOpenQuickAddGuide: quickAddGuideDialog.open()
-                onOpenUpdates: updateDialog.open()
             }
         }
     }
