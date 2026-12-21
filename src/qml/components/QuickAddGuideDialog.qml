@@ -73,8 +73,8 @@ Dialog {
             }
 
             Rectangle {
-                width: 24
-                height: 24
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
                 radius: 12
                 color: closeArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.1) : "transparent"
 
@@ -184,8 +184,8 @@ Dialog {
                     // Status Badge if already configured
                     Rectangle {
                         visible: TaskModel.isHyprlandShortcutConfigured() || dialog.shortcutAddedFeedback
-                        height: 20
-                        width: statusText.implicitWidth + 12
+                        Layout.preferredHeight: 20
+                        Layout.preferredWidth: statusText.implicitWidth + 12
                         radius: 10
                         color: Qt.rgba(0.2, 0.8, 0.4, 0.2)
                         border.color: Qt.rgba(0.2, 0.8, 0.4, 0.8)
@@ -283,8 +283,8 @@ Dialog {
                         }
 
                         Rectangle {
-                            width: copyBtnText.implicitWidth + 12
-                            height: 22
+                            Layout.preferredWidth: copyBtnText.implicitWidth + 12
+                            Layout.preferredHeight: 22
                             radius: 4
                             color: copyArea.containsMouse ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.25) : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
                             border.color: Theme.accent

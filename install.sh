@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-VERSION="2.0.2"
+VERSION="2.0.3"
 
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
@@ -77,11 +77,24 @@ else
     # Configure Hyprland floating window rule if Omarchy/Hyprland config exists
     if [ -f "$HOME/.config/hypr/hyprland.lua" ]; then
         if ! grep -q "OmaDo Quick Add" "$HOME/.config/hypr/hyprland.lua"; then
-            echo -e '\n-- OmaDo Quick Add floating overlay\no.window({ title = "OmaDo Quick Add" }, { float = true, center = true, pin = true })' >> "$HOME/.config/hypr/hyprland.lua"
+            cp -p "$HOME/.config/hypr/hyprland.lua" "$HOME/.config/hypr/hyprland.lua.omado.bak"
+            TMP_HYPR=$(mktemp "$HOME/.config/hypr/.hyprland.lua.XXXXXX")
+            cat "$HOME/.config/hypr/hyprland.lua" > "$TMP_HYPR"
+            printf '\n-- OmaDo Quick Add floating overlay\no.window({ title = "OmaDo Quick Add" }, { float = true, center = true, pin = true })\n' >> "$TMP_HYPR"
+            mv "$TMP_HYPR" "$HOME/.config/hypr/hyprland.lua"
             if command -v hyprctl &>/dev/null; then
                 hyprctl reload &>/dev/null || true
+                CONFIG_ERRORS=$(hyprctl configerrors 2>/dev/null || true)
+                if [ -n "$CONFIG_ERRORS" ]; then
+                    echo -e "${YELLOW}! Hyprland reportó errores tras agregar la regla; restaurando respaldo:${NC}\n$CONFIG_ERRORS"
+                    mv "$HOME/.config/hypr/hyprland.lua.omado.bak" "$HOME/.config/hypr/hyprland.lua"
+                    hyprctl reload &>/dev/null || true
+                else
+                    echo -e "${GREEN}✓ Regla de ventana flotante para Hyprland configurada en ~/.config/hypr/hyprland.lua.${NC}"
+                fi
+            else
+                echo -e "${GREEN}✓ Regla de ventana flotante para Hyprland configurada en ~/.config/hypr/hyprland.lua.${NC}"
             fi
-            echo -e "${GREEN}✓ Regla de ventana flotante para Hyprland configurada en ~/.config/hypr/hyprland.lua.${NC}"
         fi
     fi
 fi

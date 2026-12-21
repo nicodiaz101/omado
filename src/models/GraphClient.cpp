@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QUrl>
 #include <QTimer>
+#include <QPointer>
 #include <QStandardPaths>
 #include <QDebug>
 #include <memory>
@@ -37,10 +38,12 @@ void GraphClient::sendAuthorizedRequest(const QString &method, const QString &en
         return;
     }
 
-    m_auth->ensureValidToken([this, method, endpoint, data, callback, retryCount](const QString &accessToken, bool okToken) {
+    QPointer<GraphClient> guard(this);
+    m_auth->ensureValidToken([guard, method, endpoint, data, callback, retryCount](const QString &accessToken, bool okToken) {
+        if (!guard) return;
         if (!okToken || accessToken.isEmpty()) {
             if (callback) callback(false, 401, QByteArray(), QStringLiteral("No autenticado"));
-            emit networkError(QStringLiteral("No autenticado en Microsoft"));
+            emit guard->networkError(QStringLiteral("No autenticado en Microsoft"));
             return;
         }
 
@@ -59,7 +62,7 @@ void GraphClient::sendAuthorizedRequest(const QString &method, const QString &en
                 return;
             }
         } else {
-            url = QUrl(m_baseUrl + endpoint);
+            url = QUrl(guard->m_baseUrl + endpoint);
         }
 
         QNetworkRequest req(url);
@@ -69,7 +72,7 @@ void GraphClient::sendAuthorizedRequest(const QString &method, const QString &en
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         req.setRawHeader("Prefer", "outlook.timezone=\"UTC\"");
 
-        QNetworkAccessManager *nam = networkAccessManager();
+        QNetworkAccessManager *nam = guard->networkAccessManager();
         QNetworkReply *reply = nullptr;
         if (method == QLatin1String("GET")) {
             reply = nam->get(req);
@@ -84,17 +87,19 @@ void GraphClient::sendAuthorizedRequest(const QString &method, const QString &en
             return;
         }
 
-        connect(reply, &QNetworkReply::finished, this, [this, reply, method, endpoint, data, callback, retryCount]() {
+        connect(reply, &QNetworkReply::finished, guard, [guard, reply, method, endpoint, data, callback, retryCount]() {
             reply->deleteLater();
+            if (!guard) return;
             int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             QByteArray respData = reply->readAll();
 
             // Handle 401 Unauthorized retry once with refreshed token
             if (statusCode == 401 && retryCount < 1) {
                 qDebug() << "[GraphClient] Token expirado (401), forzando refresco...";
-                m_auth->refreshAccessToken([this, method, endpoint, data, callback, retryCount](bool refreshed) {
+                guard->m_auth->refreshAccessToken([guard, method, endpoint, data, callback, retryCount](bool refreshed) {
+                    if (!guard) return;
                     if (refreshed) {
-                        sendAuthorizedRequest(method, endpoint, data, callback, retryCount + 1);
+                        guard->sendAuthorizedRequest(method, endpoint, data, callback, retryCount + 1);
                     } else {
                         if (callback) callback(false, 401, QByteArray(), QStringLiteral("Error refrescando token tras 401"));
                     }
@@ -113,8 +118,9 @@ void GraphClient::sendAuthorizedRequest(const QString &method, const QString &en
                     }
                 }
                 qWarning() << "[GraphClient] Rate limit (429), reintentando en" << retryAfterSec << "segundos...";
-                QTimer::singleShot(retryAfterSec * 1000, this, [this, method, endpoint, data, callback, retryCount]() {
-                    sendAuthorizedRequest(method, endpoint, data, callback, retryCount + 1);
+                QTimer::singleShot(retryAfterSec * 1000, guard, [guard, method, endpoint, data, callback, retryCount]() {
+                    if (!guard) return;
+                    guard->sendAuthorizedRequest(method, endpoint, data, callback, retryCount + 1);
                 });
                 return;
             }
@@ -128,7 +134,7 @@ void GraphClient::sendAuthorizedRequest(const QString &method, const QString &en
                 bool isIdempotentDeleteNotFound = (method == QLatin1String("DELETE") && (statusCode == 404 || statusCode == 410));
                 if (!isIdempotentDeleteNotFound) {
                     qWarning() << "[GraphClient] Error HTTP" << statusCode << ":" << errStr;
-                    emit networkError(errStr);
+                    emit guard->networkError(errStr);
                 }
                 if (callback) callback(false, statusCode, respData, errStr);
             } else {
@@ -279,8 +285,10 @@ void GraphClient::fetchTasks(const QString &remoteListId, std::function<void(boo
     auto fetchPage = std::make_shared<std::function<void(const QString &)>>();
     std::weak_ptr<std::function<void(const QString &)>> weakFetchPage = fetchPage;
 
-    *fetchPage = [this, allTasks, callback, weakFetchPage](const QString &endpointOrUrl) {
-        sendAuthorizedRequest("GET", endpointOrUrl, QByteArray(), [allTasks, callback, weakFetchPage](bool ok, int, const QByteArray &data, const QString &err) {
+    QPointer<GraphClient> guard(this);
+    *fetchPage = [guard, allTasks, callback, weakFetchPage](const QString &endpointOrUrl) {
+        if (!guard) return;
+        guard->sendAuthorizedRequest("GET", endpointOrUrl, QByteArray(), [allTasks, callback, weakFetchPage](bool ok, int, const QByteArray &data, const QString &err) {
             if (!ok) {
                 if (callback) callback(false, *allTasks, err);
                 return;

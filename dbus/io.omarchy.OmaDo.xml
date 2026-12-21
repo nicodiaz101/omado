@@ -54,11 +54,18 @@
     </method>
     <method name="NotifyAuthChanged">
     </method>
+    <method name="GetUpdateStatus">
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="CheckForUpdates">
+    </method>
     <signal name="SyncStarted">
     </signal>
     <signal name="SyncFinished">
       <arg name="success" type="b"/>
       <arg name="message" type="s"/>
+    </signal>
+    <signal name="UpdateStateChanged">
     </signal>
   </interface>
 </node>

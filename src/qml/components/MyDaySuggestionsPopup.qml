@@ -63,8 +63,8 @@ Popup {
 
             Rectangle {
                 visible: TaskModel.overdueCount > 1
-                height: 22
-                width: reschedAllText.implicitWidth + 12
+                Layout.preferredHeight: 22
+                Layout.preferredWidth: reschedAllText.implicitWidth + 12
                 radius: 11
                 color: reschedAllArea.containsMouse
                        ? Theme.accent
@@ -92,7 +92,7 @@ Popup {
 
         Rectangle {
             Layout.fillWidth: true
-            height: 1
+            Layout.preferredHeight: 1
             color: Theme.border
             opacity: 0.5
         }
@@ -129,6 +129,7 @@ Popup {
 
                         Text {
                             text: (modelData && modelData.title) ? modelData.title : ""
+                            textFormat: Text.PlainText
                             color: Theme.foreground
                             font.family: "iA Writer Mono"
                             font.pixelSize: 12
@@ -146,8 +147,8 @@ Popup {
 
                     // Reschedule / Add to My Day button
                     Rectangle {
-                        width: 26
-                        height: 26
+                        Layout.preferredWidth: 26
+                        Layout.preferredHeight: 26
                         radius: 13
                         color: addArea.containsMouse ? Theme.accent : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.15)
 

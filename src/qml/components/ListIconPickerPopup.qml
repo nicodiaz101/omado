@@ -114,8 +114,8 @@ Popup {
             }
 
             Rectangle {
-                width: 24
-                height: 24
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
                 radius: 4
                 color: mouseAreaClose.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.1) : "transparent"
 
@@ -155,6 +155,7 @@ Popup {
 
                 Text {
                     text: root.currentIcon !== "" ? root.currentIcon : "≡"
+                    textFormat: Text.PlainText
                     font.pixelSize: 18
                     Layout.alignment: Qt.AlignVCenter
                 }
@@ -162,6 +163,7 @@ Popup {
                 Text {
                     Layout.fillWidth: true
                     text: root.targetListName !== "" ? root.targetListName : qsTr("List")
+                    textFormat: Text.PlainText
                     color: Theme.foreground
                     font.family: "iA Writer Mono"
                     font.pixelSize: 12

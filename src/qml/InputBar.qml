@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
@@ -292,6 +291,7 @@ Rectangle {
                     }
                     Text {
                         text: (root.parsedDraft && root.parsedDraft.targetListName) ? root.parsedDraft.targetListName : ""
+                        textFormat: Text.PlainText
                         color: Theme.accent
                         font.family: "iA Writer Mono"
                         font.pixelSize: 10

@@ -3,6 +3,7 @@
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QStandardPaths>
+#include <QFileInfo>
 #include "core/Database.h"
 
 class tst_Database : public QObject {
@@ -59,6 +60,25 @@ private slots:
         q.prepare("INSERT INTO tasks (id, list_id, title, created_at) VALUES ('fk_test', 'non_existent_list', 'Test', '2026-01-01')");
         bool ok = q.exec();
         QVERIFY(!ok); // Debe fallar por violación de foreign key
+    }
+
+    void testDatabasePermissions() {
+        const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        const QFileDevice::Permissions forbidden =
+            QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup |
+            QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
+
+        QFileInfo dirInfo(dataDir);
+        QVERIFY(dirInfo.exists());
+        QCOMPARE(static_cast<int>(dirInfo.permissions() & forbidden), 0);
+
+        for (const QString &suffix : {QString(), QStringLiteral("-wal"), QStringLiteral("-shm")}) {
+            const QString path = dataDir + QStringLiteral("/omado.db") + suffix;
+            if (QFile::exists(path)) {
+                QFileInfo fi(path);
+                QCOMPARE(static_cast<int>(fi.permissions() & forbidden), 0);
+            }
+        }
     }
 };
 

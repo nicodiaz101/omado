@@ -2,6 +2,7 @@
 #include "models/LocalRepository.h"
 #include "NotificationService.h"
 #include <QFutureWatcher>
+#include <QPointer>
 #include <QVariantMap>
 #include <QStringList>
 #include <QDebug>
@@ -85,15 +86,17 @@ void ReminderService::checkReminders() {
     m_isChecking = true;
     auto future = m_repository->getPendingReminders();
     auto *watcher = new QFutureWatcher<QList<Task>>(this);
+    QPointer<ReminderService> guard(this);
 
-    connect(watcher, &QFutureWatcher<QList<Task>>::finished, this, [this, watcher]() {
+    connect(watcher, &QFutureWatcher<QList<Task>>::finished, this, [guard, watcher]() {
         QList<Task> pendingTasks = watcher->result();
         watcher->deleteLater();
-        m_isChecking = false;
+        if (!guard) return;
+        guard->m_isChecking = false;
 
         for (const Task &task : pendingTasks) {
             QString title = tr("Reminder: %1").arg(task.title);
-            QString body = formatNotificationBody(task);
+            QString body = guard->formatNotificationBody(task);
 
             // Acciones para Omarchy 4.5 / Omapager (pares: id, texto)
             QStringList actions;
@@ -109,7 +112,7 @@ void ReminderService::checkReminders() {
                 hints.insert(QStringLiteral("urgency"), static_cast<uchar>(1)); // Normal
             }
 
-            uint notificationId = m_notifier->sendNotification(
+            uint notificationId = guard->m_notifier->sendNotification(
                 title,
                 body,
                 actions,
@@ -119,18 +122,18 @@ void ReminderService::checkReminders() {
             );
 
             if (notificationId > 0) {
-                m_activeNotificationTasks.insert(notificationId, task.id);
+                guard->m_activeNotificationTasks.insert(notificationId, task.id);
                 qDebug() << "[ReminderService] Notificación ID" << notificationId << "enviada para tarea:" << task.id << task.title;
 
                 // Marcar tarea como recordada en SQLite solo si la notificación se envió
-                auto markFuture = m_repository->markReminded(task.id, true);
-                auto *markWatcher = new QFutureWatcher<bool>(this);
-                connect(markWatcher, &QFutureWatcher<bool>::finished, this, [markWatcher]() {
+                auto markFuture = guard->m_repository->markReminded(task.id, true);
+                auto *markWatcher = new QFutureWatcher<bool>(guard);
+                connect(markWatcher, &QFutureWatcher<bool>::finished, guard, [markWatcher]() {
                     markWatcher->deleteLater();
                 });
                 markWatcher->setFuture(markFuture);
 
-                emit reminderTriggered(task);
+                emit guard->reminderTriggered(task);
             } else {
                 qWarning() << "[ReminderService] No se pudo enviar notificación para tarea:" << task.id;
             }
@@ -148,20 +151,23 @@ void ReminderService::handleActionInvoked(uint id, const QString &actionKey) {
     QString taskId = m_activeNotificationTasks.value(id);
     qDebug() << "[ReminderService] Acción recibida para ID" << id << "tarea" << taskId << ":" << actionKey;
 
+    QPointer<ReminderService> guard(this);
     if (actionKey == QLatin1String("complete")) {
         auto future = m_repository->toggleTask(taskId, true);
         auto *watcher = new QFutureWatcher<bool>(this);
-        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, taskId, actionKey]() {
+        connect(watcher, &QFutureWatcher<bool>::finished, this, [guard, watcher, taskId, actionKey]() {
             watcher->deleteLater();
-            emit reminderActionProcessed(taskId, actionKey);
+            if (!guard) return;
+            emit guard->reminderActionProcessed(taskId, actionKey);
         });
         watcher->setFuture(future);
     } else if (actionKey == QLatin1String("snooze-15")) {
         auto future = m_repository->snoozeTaskReminder(taskId, 15);
         auto *watcher = new QFutureWatcher<bool>(this);
-        connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, taskId, actionKey]() {
+        connect(watcher, &QFutureWatcher<bool>::finished, this, [guard, watcher, taskId, actionKey]() {
             watcher->deleteLater();
-            emit reminderActionProcessed(taskId, actionKey);
+            if (!guard) return;
+            emit guard->reminderActionProcessed(taskId, actionKey);
         });
         watcher->setFuture(future);
     }

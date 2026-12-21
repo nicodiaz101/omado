@@ -3,12 +3,14 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
+import OmaDo.Updater 1.0
 import "components"
 
 Item {
     id: root
 
     signal openQuickAddGuide()
+    signal openUpdates()
 
     property alias inputBar: inputBar
 
@@ -57,12 +59,14 @@ Item {
                         Text {
                             visible: root.getListIcon() !== ""
                             text: root.getListIcon()
+                            textFormat: Text.PlainText
                             font.pixelSize: 20
                             Layout.alignment: Qt.AlignVCenter
                         }
 
                         Text {
                             text: root.getListTitle()
+                            textFormat: Text.PlainText
                             color: Theme.foreground
                             font.family: "iA Writer Mono"
                             font.pixelSize: 18
@@ -305,8 +309,8 @@ Item {
 
                         // Count Badge
                         Rectangle {
-                            height: 22
-                            width: countText.implicitWidth + 16
+                            Layout.preferredHeight: 22
+                            Layout.preferredWidth: countText.implicitWidth + 16
                             radius: 11
                             color: Qt.rgba(Theme.border.r, Theme.border.g, Theme.border.b, 0.4)
 
@@ -318,6 +322,79 @@ Item {
                                 opacity: 0.7
                                 font.family: "iA Writer Mono"
                                 font.pixelSize: 11
+                            }
+                        }
+
+                        // Update Status Pill (clickable to open UpdateDialog)
+                        Rectangle {
+                            id: updateBtn
+                            readonly property bool hasNotice: Updater.updateAvailable
+                                                              || Updater.state === "downloading"
+                                                              || Updater.state === "verifying"
+                                                              || Updater.state === "applying"
+                                                              || Updater.state === "installed_restart_required"
+                                                              || Updater.state === "error"
+                            Layout.preferredHeight: 22
+                            Layout.preferredWidth: updateLabel.implicitWidth + 14
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 11
+                            color: Updater.state === "error"
+                                   ? Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.14)
+                                   : (hasNotice
+                                      ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, updateArea.containsMouse ? 0.25 : 0.14)
+                                      : (updateArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"))
+                            border.color: Updater.state === "error"
+                                          ? Theme.error
+                                          : (hasNotice ? Theme.accent : (updateArea.containsMouse ? Theme.border : "transparent"))
+                            border.width: 1
+
+                            Text {
+                                id: updateLabel
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: {
+                                    if (Updater.state === "installed_restart_required") return qsTr("↻ Restart")
+                                    if (Updater.state === "downloading") return qsTr("↓ %1%").arg(Updater.downloadProgress)
+                                    if (Updater.state === "verifying" || Updater.state === "applying") return "↻ ..."
+                                    if (Updater.state === "error") return qsTr("! Update")
+                                    if (Updater.updateAvailable) return qsTr("↑ v%1").arg(Updater.latestVersion)
+                                    return "v" + Updater.currentVersion
+                                }
+                                color: Updater.state === "error"
+                                       ? Theme.error
+                                       : (updateBtn.hasNotice ? Theme.accent : Theme.foreground)
+                                opacity: updateBtn.hasNotice ? 1.0 : (updateArea.containsMouse ? 0.85 : 0.45)
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 10
+                                font.bold: updateBtn.hasNotice
+                            }
+
+                            MouseArea {
+                                id: updateArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.openUpdates()
+                            }
+
+                            ToolTip {
+                                id: updateToolTip
+                                visible: updateArea.containsMouse
+                                delay: 300
+                                text: qsTr("OmaDo Updates")
+
+                                contentItem: Text {
+                                    text: updateToolTip.text
+                                    font.family: "iA Writer Mono"
+                                    font.pixelSize: 11
+                                    color: Theme.foreground
+                                }
+                                background: Rectangle {
+                                    color: Theme.surface
+                                    border.color: Theme.border
+                                    border.width: 1
+                                    radius: 4
+                                }
                             }
                         }
                     }

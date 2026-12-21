@@ -25,8 +25,8 @@ Rectangle {
 
         // CheckCircle button
         Item {
-            width: 24
-            height: 24
+            Layout.preferredWidth: 24
+            Layout.preferredHeight: 24
 
             CheckCircle {
                 anchors.centerIn: parent
@@ -139,8 +139,8 @@ Rectangle {
 
         // Star / Importance Button
         Item {
-            width: 24
-            height: 24
+            Layout.preferredWidth: 24
+            Layout.preferredHeight: 24
 
             AppIcon {
                 anchors.centerIn: parent

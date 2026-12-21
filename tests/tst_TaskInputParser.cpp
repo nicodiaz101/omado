@@ -261,6 +261,37 @@ private slots:
             QCOMPARE(res.dueDate, QDate(2026, 10, 5));
         }
     }
+
+    void testOverlappingPrepositions() {
+        QDateTime fixedNow(QDate(2026, 9, 9), QTime(8, 0)); // Wednesday
+
+        {
+            auto res = TaskInputParser::parse(QString::fromUtf8("Reunión para el lunes a las 10:00"), fixedNow);
+            QCOMPARE(res.cleanTitle, QString::fromUtf8("Reunión"));
+            QVERIFY(res.hasDueDate);
+            QCOMPARE(res.dueDate, QDate(2026, 9, 14));
+            QVERIFY(res.hasReminder);
+            QCOMPARE(res.reminderAt, QDateTime(QDate(2026, 9, 14), QTime(10, 0)));
+        }
+
+        {
+            auto res = TaskInputParser::parse(QString::fromUtf8("Enviar reporte para mañana a las 15:00"), fixedNow);
+            QCOMPARE(res.cleanTitle, QStringLiteral("Enviar reporte"));
+            QVERIFY(res.hasDueDate);
+            QCOMPARE(res.dueDate, QDate(2026, 9, 10));
+            QVERIFY(res.hasReminder);
+            QCOMPARE(res.reminderAt, QDateTime(QDate(2026, 9, 10), QTime(15, 0)));
+        }
+
+        {
+            auto res = TaskInputParser::parse(QStringLiteral("Call Bob on friday at 9am"), fixedNow);
+            QCOMPARE(res.cleanTitle, QStringLiteral("Call Bob"));
+            QVERIFY(res.hasDueDate);
+            QCOMPARE(res.dueDate, QDate(2026, 9, 11));
+            QVERIFY(res.hasReminder);
+            QCOMPARE(res.reminderAt, QDateTime(QDate(2026, 9, 11), QTime(9, 0)));
+        }
+    }
 };
 
 QTEST_MAIN(tst_TaskInputParser)

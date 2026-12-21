@@ -12,6 +12,7 @@
 #include "models/TaskModel.h"
 #include "core/Translator.h"
 #include "core/CliRunner.h"
+#include "core/UpdateService.h"
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -133,7 +134,7 @@ int main(int argc, char *argv[])
             quickAddInitialText = textParts.join(QLatin1Char(' '));
             break;
         } else if (arg == "--version" || arg == "-v") {
-            QTextStream(stdout) << "OmaDo v2.0.2 (Omarchy 4.5)" << Qt::endl;
+            QTextStream(stdout) << "OmaDo v2.0.3 (Omarchy 4.5)" << Qt::endl;
             return 0;
         } else if (arg == "--help" || arg == "-h") {
             QTextStream(stdout) << "Uso: omado [opciones] [comando]\n\n"
@@ -147,7 +148,9 @@ int main(int argc, char *argv[])
                                 << "  list [--today|--overdue] [--json]  Listar tareas o listas\n"
                                 << "  done <task-id>                     Marcar tarea como completada\n"
                                 << "  reschedule <task-id>               Reprogramar tarea para Mi Día\n"
-                                << "  sync                               Solicitar sincronización al daemon\n";
+                                << "  sync                               Solicitar sincronización al daemon\n"
+                                << "  update [--check|--status|--apply] [--json] [--confirm-major]\n"
+                                << "                                     Comprobar o aplicar actualizaciones firmadas\n";
             return 0;
         } else if (!arg.startsWith("-")) {
             // Comandos CLI (add, list, done, reschedule)
@@ -162,21 +165,22 @@ int main(int argc, char *argv[])
         QCoreApplication app(argc, argv);
         app.setOrganizationName("omacom-io");
         app.setApplicationName("OmaDo");
-        app.setApplicationVersion("2.0.2");
+        app.setApplicationVersion("2.0.3");
 
         Database db;
         if (!db.initialize()) {
             return 1;
         }
         LocalRepository repo;
-        return CliRunner::run(cliArgs, &repo);
+        UpdateService updater;
+        return CliRunner::run(cliArgs, &repo, &updater);
     }
 
     if (isDaemon) {
         QCoreApplication app(argc, argv);
         app.setOrganizationName("omacom-io");
         app.setApplicationName("OmaDo");
-        app.setApplicationVersion("2.0.2");
+        app.setApplicationVersion("2.0.3");
 
         // Instalar traductor en vivo para notificaciones localizadas desde el daemon
         Translator daemonTranslator(nullptr, &app);
@@ -199,6 +203,8 @@ int main(int argc, char *argv[])
         SyncEngine syncEngine(&authManager, &graphClient, &repo);
 
         DaemonService daemonService(&repo);
+        UpdateService updateService(&syncEngine);
+        daemonService.setUpdateService(&updateService);
         QObject::connect(&reminderService, &ReminderService::reminderActionProcessed,
                          &daemonService, [&daemonService, &authManager, &syncEngine](const QString &taskId, const QString &actionKey) {
             Q_UNUSED(taskId);
@@ -239,6 +245,7 @@ int main(int argc, char *argv[])
             return 1;
         }
 
+        updateService.startPeriodicChecks(60'000, 43'200'000);
         qDebug() << "[Daemon] OmaDo daemon iniciado correctamente";
         return app.exec();
     }
@@ -247,7 +254,7 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     app.setOrganizationName("omacom-io");
     app.setApplicationName("OmaDo");
-    app.setApplicationVersion("2.0.2");
+    app.setApplicationVersion("2.0.3");
     app.setDesktopFileName(QStringLiteral("omado"));
     QIcon appIcon = QIcon::fromTheme(QStringLiteral("omado"), QIcon(QStringLiteral(":/OmaDo/icons/omado.svg")));
     if (appIcon.isNull()) {
@@ -324,6 +331,12 @@ int main(int argc, char *argv[])
     qmlRegisterSingletonInstance("OmaDo.Models", 1, 0, "TaskModel", taskModel);
     qmlRegisterSingletonInstance("OmaDo.Auth", 1, 0, "AuthManager", authManager);
     qmlRegisterSingletonInstance("OmaDo.Sync", 1, 0, "SyncEngine", syncEngine);
+
+    UpdateService *updateService = new UpdateService(syncEngine, &app);
+    qmlRegisterSingletonInstance("OmaDo.Updater", 1, 0, "Updater", updateService);
+    if (!isQuickAdd) {
+        updateService->startPeriodicChecks(15'000, 43'200'000);
+    }
 
     ThemeReader *themeReader = new ThemeReader(&app);
     qmlRegisterSingletonInstance("OmaDo.Theme", 1, 0, "Theme", themeReader);

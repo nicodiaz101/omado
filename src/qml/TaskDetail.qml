@@ -25,7 +25,7 @@ Rectangle {
         bodySaveTimer.stop()
         if (loadedTaskId === "") return
         if (titleDirty) {
-            var cleanTitle = titleInput.text.trim()
+            const cleanTitle = titleInput.text.trim()
             if (cleanTitle.length > 0) {
                 TaskModel.updateTaskTitleById(loadedTaskId, cleanTitle)
             }
@@ -149,8 +149,8 @@ Rectangle {
 
                     // Star / Importance
                     Item {
-                        width: 24
-                        height: 24
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
 
                         AppIcon {
                             anchors.centerIn: parent
@@ -169,8 +169,8 @@ Rectangle {
 
                     // Close Button
                     Item {
-                        width: 24
-                        height: 24
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
 
                         AppIcon {
                             anchors.centerIn: parent
@@ -558,11 +558,7 @@ Rectangle {
                 spacing: 6
                 visible: detectedUrls.length > 0
 
-                property var detectedUrls: {
-                    var combined = (titleInput.text || "") + "\n" + (bodyArea.text || "")
-                    var matches = combined.match(/https?:\/\/[^\s]+/g)
-                    return matches ? matches : []
-                }
+                property var detectedUrls: TaskModel.extractSafeUrls((titleInput.text || "") + "\n" + (bodyArea.text || ""))
 
                 Repeater {
                     model: parent.detectedUrls
@@ -606,7 +602,7 @@ Rectangle {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: Qt.openUrlExternally(modelData)
+                            onClicked: TaskModel.openExternalUrl(modelData)
 
                             ToolTip.visible: containsMouse
                             ToolTip.text: modelData
