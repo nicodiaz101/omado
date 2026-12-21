@@ -3,6 +3,8 @@
 
 #include <QtConcurrent>
 #include <QDebug>
+#include <QDir>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -18,14 +20,25 @@
 
 namespace {
 
-struct DatabaseConnectionHolder {
-    QString connectionName;
-    DatabaseConnectionHolder() {
-        connectionName = QStringLiteral("omado_repo_%1").arg(reinterpret_cast<quintptr>(QThread::currentThreadId()));
-        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
-        db.setDatabaseName(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QStringLiteral("/omado.db"));
+struct DatabaseConnectionMap {
+    QHash<QString, QString> pathToConnName;
+
+    QSqlDatabase openFor(const QString &resolvedPath) {
+        const auto it = pathToConnName.constFind(resolvedPath);
+        if (it != pathToConnName.constEnd() && QSqlDatabase::contains(it.value())) {
+            QSqlDatabase existing = QSqlDatabase::database(it.value(), false);
+            if (existing.isOpen()) {
+                return existing;
+            }
+            closePath(resolvedPath);
+        }
+        const QString connName = QStringLiteral("omado_repo_%1_%2")
+                                     .arg(reinterpret_cast<quintptr>(QThread::currentThreadId()))
+                                     .arg(QUuid::createUuid().toString(QUuid::WithoutBraces).left(8));
+        QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connName);
+        db.setDatabaseName(resolvedPath);
         if (!db.open()) {
-            qWarning() << "[LocalRepository] Failed to open thread DB:" << db.lastError().text();
+            qWarning() << "[LocalRepository] Failed to open thread DB:" << resolvedPath << db.lastError().text();
         } else {
             QSqlQuery q(db);
             q.exec(QStringLiteral("PRAGMA journal_mode = WAL;"));
@@ -35,22 +48,33 @@ struct DatabaseConnectionHolder {
             q.exec(QStringLiteral("PRAGMA cache_size = -512;"));
             q.exec(QStringLiteral("PRAGMA temp_store = MEMORY;"));
         }
+        pathToConnName.insert(resolvedPath, connName);
+        return db;
     }
-    ~DatabaseConnectionHolder() {
-        if (!connectionName.isEmpty() && QSqlDatabase::contains(connectionName)) {
+
+    void closePath(const QString &resolvedPath) {
+        const QString connName = pathToConnName.take(resolvedPath);
+        if (!connName.isEmpty() && QSqlDatabase::contains(connName)) {
             {
-                QSqlDatabase db = QSqlDatabase::database(connectionName, false);
+                QSqlDatabase db = QSqlDatabase::database(connName, false);
                 if (db.isOpen()) db.close();
             }
-            QSqlDatabase::removeDatabase(connectionName);
+            QSqlDatabase::removeDatabase(connName);
+        }
+    }
+
+    ~DatabaseConnectionMap() {
+        const QStringList keys = pathToConnName.keys();
+        for (const QString &k : keys) {
+            closePath(k);
         }
     }
 };
 
-QThreadStorage<DatabaseConnectionHolder> s_dbStorage;
+QThreadStorage<DatabaseConnectionMap> s_dbStorage;
 
-QSqlDatabase getThreadDb() {
-    return QSqlDatabase::database(s_dbStorage.localData().connectionName);
+QSqlDatabase getThreadDb(const QString &resolvedPath) {
+    return s_dbStorage.localData().openFor(resolvedPath);
 }
 
 QString newUuidV4Lower() {
@@ -926,19 +950,31 @@ ApplyOutcome applyOneRecord(QSqlDatabase &db,
 
 } // namespace
 
-LocalRepository::LocalRepository(QObject *parent) : QObject(parent) {
+LocalRepository::LocalRepository(QObject *parent)
+    : LocalRepository(QString(), parent) {
+}
+
+LocalRepository::LocalRepository(const QString &customDbPath, QObject *parent)
+    : QObject(parent) {
+    m_dbPath = customDbPath.isEmpty()
+        ? (QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QStringLiteral("/omado.db"))
+        : QFileInfo(customDbPath).absoluteFilePath();
     m_threadPool.setMaxThreadCount(1);
     m_threadPool.setExpiryTimeout(-1);
 }
 
 LocalRepository::~LocalRepository() {
+    QtConcurrent::run(&m_threadPool, [path = m_dbPath]() {
+        s_dbStorage.localData().closePath(path);
+    }).waitForFinished();
     m_threadPool.waitForDone();
+    s_dbStorage.localData().closePath(m_dbPath);
 }
 
 QFuture<QList<TaskList>> LocalRepository::fetchLists() {
-    return QtConcurrent::run(&m_threadPool, []() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath]() {
         QList<TaskList> lists;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(QStringLiteral("SELECT * FROM task_lists WHERE deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC"), db);
         while (q.next()) lists.append(mapToTaskList(q));
         return lists;
@@ -947,9 +983,9 @@ QFuture<QList<TaskList>> LocalRepository::fetchLists() {
 
 QFuture<QList<Task>> LocalRepository::fetchTasks(const QString &listId) {
     const QString normId = normalizeTaskListId(listId);
-    return QtConcurrent::run(&m_threadPool, [normId]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, normId]() {
         QList<Task> tasks;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT * FROM tasks WHERE list_id = :list_id AND deleted_at IS NULL ORDER BY is_completed ASC, sort_order DESC, created_at DESC"));
         q.bindValue(QStringLiteral(":list_id"), normId);
@@ -964,9 +1000,9 @@ QFuture<QList<Task>> LocalRepository::fetchTasks(const QString &listId) {
 }
 
 QFuture<QList<Task>> LocalRepository::fetchMyDayTasks() {
-    return QtConcurrent::run(&m_threadPool, []() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath]() {
         QList<Task> candidates;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         if (q.exec(QStringLiteral(
                 "SELECT * FROM tasks WHERE deleted_at IS NULL AND "
@@ -988,9 +1024,9 @@ QFuture<QList<Task>> LocalRepository::fetchMyDayTasks() {
 }
 
 QFuture<QList<Task>> LocalRepository::fetchScheduleTasks() {
-    return QtConcurrent::run(&m_threadPool, []() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath]() {
         QList<Task> tasks;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(QStringLiteral("SELECT * FROM tasks WHERE deleted_at IS NULL AND due_at IS NOT NULL AND due_at != '' ORDER BY due_at ASC, is_completed ASC, sort_order DESC"), db);
         while (q.next()) tasks.append(mapToTask(q, db, false));
         populateChildrenForTasks(tasks, db);
@@ -999,9 +1035,9 @@ QFuture<QList<Task>> LocalRepository::fetchScheduleTasks() {
 }
 
 QFuture<QList<Task>> LocalRepository::fetchAllTasks() {
-    return QtConcurrent::run(&m_threadPool, []() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath]() {
         QList<Task> tasks;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(QStringLiteral("SELECT * FROM tasks WHERE deleted_at IS NULL ORDER BY is_completed ASC, sort_order DESC, created_at DESC"), db);
         while (q.next()) tasks.append(mapToTask(q, db, false));
         populateChildrenForTasks(tasks, db);
@@ -1010,9 +1046,9 @@ QFuture<QList<Task>> LocalRepository::fetchAllTasks() {
 }
 
 QFuture<Task> LocalRepository::fetchTaskById(const QString &id) {
-    return QtConcurrent::run(&m_threadPool, [id]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, id]() {
         Task t;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT * FROM tasks WHERE id = :id AND deleted_at IS NULL LIMIT 1"));
         q.bindValue(QStringLiteral(":id"), id);
@@ -1024,9 +1060,9 @@ QFuture<Task> LocalRepository::fetchTaskById(const QString &id) {
 }
 
 QFuture<QList<Task>> LocalRepository::fetchOverdueTasks() {
-    return QtConcurrent::run(&m_threadPool, []() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath]() {
         QList<Task> candidates;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         if (q.exec(QStringLiteral("SELECT * FROM tasks WHERE deleted_at IS NULL AND is_completed = 0 ORDER BY sort_order ASC, created_at DESC"))) {
             while (q.next()) candidates.append(mapToTask(q, db, false));
@@ -1046,11 +1082,11 @@ QFuture<QList<Task>> LocalRepository::fetchOverdueTasks() {
 }
 
 QFuture<TaskList> LocalRepository::createList(const TaskList &list) {
-    return QtConcurrent::run(&m_threadPool, [list]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, list]() {
         TaskList l = list;
         if (l.id.isEmpty()) l.id = newUuidV4Lower();
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return l;
 
         NodeClockState state;
@@ -1107,10 +1143,10 @@ QFuture<TaskList> LocalRepository::createList(const QString &name) {
 }
 
 QFuture<bool> LocalRepository::updateList(const TaskList &list) {
-    return QtConcurrent::run(&m_threadPool, [list]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, list]() {
         if (list.id.isEmpty() || list.isSpecial) return false;
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -1145,10 +1181,10 @@ QFuture<bool> LocalRepository::updateList(const TaskList &list) {
 
 QFuture<bool> LocalRepository::deleteList(const QString &id) {
     const QString normId = normalizeTaskListId(id);
-    return QtConcurrent::run(&m_threadPool, [normId]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, normId]() {
         if (normId.isEmpty() || normId == QLatin1String(TaskList::kInboxListId)) return false;
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -1213,7 +1249,7 @@ QFuture<bool> LocalRepository::deleteList(const QString &id) {
 }
 
 QFuture<Task> LocalRepository::createTask(const Task &task) {
-    return QtConcurrent::run(&m_threadPool, [task]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, task]() {
         Task t = task;
         if (t.id.isEmpty()) t.id = newUuidV4Lower();
         t.listId = normalizeTaskListId(t.listId);
@@ -1228,7 +1264,7 @@ QFuture<Task> LocalRepository::createTask(const Task &task) {
         QDateTime compatAbsUtc;
         computeDueAndPrimaryReminderForWrite(t, dueAt, dueHasTime, createCompatRem, compatRemType, compatOffset, compatAbsUtc);
 
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return Task();
 
         NodeClockState state;
@@ -1347,10 +1383,10 @@ QFuture<Task> LocalRepository::createTask(const Task &task) {
 }
 
 QFuture<bool> LocalRepository::updateTask(const Task &task) {
-    return QtConcurrent::run(&m_threadPool, [task]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, task]() {
         if (task.id.isEmpty()) return false;
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         QString oldDueAt;
@@ -1541,10 +1577,10 @@ QFuture<bool> LocalRepository::updateTask(const Task &task) {
 }
 
 QFuture<bool> LocalRepository::deleteTask(const QString &id) {
-    return QtConcurrent::run(&m_threadPool, [id]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, id]() {
         if (id.isEmpty()) return false;
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -1578,9 +1614,9 @@ QFuture<bool> LocalRepository::deleteTask(const QString &id) {
 }
 
 QFuture<bool> LocalRepository::toggleTask(const QString &taskId, bool completed) {
-    return QtConcurrent::run(&m_threadPool, [taskId, completed]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, taskId, completed]() {
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -1613,10 +1649,10 @@ QFuture<bool> LocalRepository::toggleTask(const QString &taskId, bool completed)
 }
 
 QFuture<bool> LocalRepository::setTaskSnoozedUntil(const QString &taskId, const QDateTime &utcDateTimeOrNull) {
-    return QtConcurrent::run(&m_threadPool, [taskId, utcDateTimeOrNull]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, taskId, utcDateTimeOrNull]() {
         if (taskId.isEmpty()) return false;
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -1656,10 +1692,10 @@ QFuture<bool> LocalRepository::snoozeTaskReminder(const QString &taskId, int min
 }
 
 QFuture<bool> LocalRepository::markReminded(const QString &taskId, bool reminded) {
-    return QtConcurrent::run(&m_threadPool, [taskId, reminded]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, taskId, reminded]() {
         const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
         const QString nowIso = nowUtc.toString(Qt::ISODateWithMs);
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -1747,13 +1783,13 @@ QFuture<bool> LocalRepository::markReminded(const QString &taskId, bool reminded
 }
 
 QFuture<bool> LocalRepository::rescheduleTaskForMyDay(const QString &taskId) {
-    return QtConcurrent::run(&m_threadPool, [taskId]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, taskId]() {
         const QDateTime nowLocal = QDateTime::currentDateTime();
         const QDate today = nowLocal.date();
         const QString todayIso = today.toString(Qt::ISODate);
         const QString nowIso = nowLocal.toUTC().toString(Qt::ISODateWithMs);
 
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         QString oldDueAt;
@@ -1849,11 +1885,11 @@ QFuture<bool> LocalRepository::rescheduleTaskForMyDay(const QString &taskId) {
 }
 
 QFuture<TaskStep> LocalRepository::addStep(const TaskStep &step) {
-    return QtConcurrent::run(&m_threadPool, [step]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, step]() {
         TaskStep s = step;
         if (s.id.isEmpty()) s.id = newUuidV4Lower();
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return TaskStep();
 
         NodeClockState state;
@@ -1907,9 +1943,9 @@ QFuture<TaskStep> LocalRepository::addStep(const QString &taskId, const QString 
 }
 
 QFuture<bool> LocalRepository::updateStep(const TaskStep &step) {
-    return QtConcurrent::run(&m_threadPool, [step]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, step]() {
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -1943,9 +1979,9 @@ QFuture<bool> LocalRepository::updateStep(const TaskStep &step) {
 }
 
 QFuture<bool> LocalRepository::deleteStep(const QString &stepId) {
-    return QtConcurrent::run(&m_threadPool, [stepId]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, stepId]() {
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -1975,18 +2011,18 @@ QFuture<bool> LocalRepository::deleteStep(const QString &stepId) {
 }
 
 QFuture<QList<TaskStep>> LocalRepository::fetchStepsForTask(const QString &taskId) {
-    return QtConcurrent::run(&m_threadPool, [taskId]() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, taskId]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         return loadActiveStepsForTask(taskId, db);
     });
 }
 
 QFuture<TaskReminder> LocalRepository::addReminder(const TaskReminder &reminder) {
-    return QtConcurrent::run(&m_threadPool, [reminder]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, reminder]() {
         TaskReminder r = reminder;
         if (r.id.isEmpty()) r.id = newUuidV4Lower();
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return TaskReminder();
 
         NodeClockState state;
@@ -2005,10 +2041,10 @@ QFuture<TaskReminder> LocalRepository::addReminder(const TaskReminder &reminder)
 }
 
 QFuture<bool> LocalRepository::updateReminder(const TaskReminder &reminder) {
-    return QtConcurrent::run(&m_threadPool, [reminder]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, reminder]() {
         const QString nowIso = nowUtcIsoMs();
         const QString rtype = (reminder.reminderType == QLatin1String("absolute")) ? QStringLiteral("absolute") : QStringLiteral("offset");
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -2045,9 +2081,9 @@ QFuture<bool> LocalRepository::updateReminder(const TaskReminder &reminder) {
 }
 
 QFuture<bool> LocalRepository::deleteReminder(const QString &reminderId) {
-    return QtConcurrent::run(&m_threadPool, [reminderId]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, reminderId]() {
         const QString nowIso = nowUtcIsoMs();
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return false;
 
         NodeClockState state;
@@ -2077,16 +2113,16 @@ QFuture<bool> LocalRepository::deleteReminder(const QString &reminderId) {
 }
 
 QFuture<QList<TaskReminder>> LocalRepository::fetchRemindersForTask(const QString &taskId) {
-    return QtConcurrent::run(&m_threadPool, [taskId]() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, taskId]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         return loadActiveRemindersForTask(taskId, db);
     });
 }
 
 QFuture<QList<CalendarEvent>> LocalRepository::fetchCalendarEvents(const QDateTime &rangeStartUtc, const QDateTime &rangeEndUtc) {
-    return QtConcurrent::run(&m_threadPool, [rangeStartUtc, rangeEndUtc]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, rangeStartUtc, rangeEndUtc]() {
         QList<CalendarEvent> events;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral(
             "SELECT * FROM cached_calendar_events "
@@ -2103,7 +2139,7 @@ QFuture<QList<CalendarEvent>> LocalRepository::fetchCalendarEvents(const QDateTi
 }
 
 QFuture<CalendarEvent> LocalRepository::upsertCalendarEvent(const CalendarEvent &event) {
-    return QtConcurrent::run(&m_threadPool, [event]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, event]() {
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), event.id.isEmpty() ? newUuidV4Lower() : event.id);
         obj.insert(QStringLiteral("dedup_key"), event.dedupKey);
@@ -2122,7 +2158,7 @@ QFuture<CalendarEvent> LocalRepository::upsertCalendarEvent(const CalendarEvent 
         obj.insert(QStringLiteral("status"), event.status.isEmpty() ? QStringLiteral("confirmed") : event.status);
         obj.insert(QStringLiteral("updated_at"), event.updatedAt.isValid() ? event.updatedAt.toUTC().toString(Qt::ISODateWithMs) : nowUtcIsoMs());
 
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return CalendarEvent();
         NodeClockState state;
         if (!state.load(db)) {
@@ -2157,8 +2193,8 @@ QFuture<CalendarEvent> LocalRepository::upsertCalendarEvent(const CalendarEvent 
 
 QFuture<int> LocalRepository::getPendingCount(const QString &listId) {
     const QString normId = normalizeTaskListId(listId);
-    return QtConcurrent::run(&m_threadPool, [normId]() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, normId]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT COUNT(*) FROM tasks WHERE list_id = :list_id AND is_completed = 0 AND deleted_at IS NULL"));
         q.bindValue(QStringLiteral(":list_id"), normId);
@@ -2168,8 +2204,8 @@ QFuture<int> LocalRepository::getPendingCount(const QString &listId) {
 }
 
 QFuture<int> LocalRepository::getTotalPendingCount() {
-    return QtConcurrent::run(&m_threadPool, []() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(QStringLiteral("SELECT COUNT(*) FROM tasks WHERE is_completed = 0 AND deleted_at IS NULL"), db);
         if (q.exec() && q.next()) return q.value(0).toInt();
         return 0;
@@ -2177,9 +2213,9 @@ QFuture<int> LocalRepository::getTotalPendingCount() {
 }
 
 QFuture<QList<Task>> LocalRepository::getPendingReminders() {
-    return QtConcurrent::run(&m_threadPool, []() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath]() {
         QList<Task> candidates;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         if (q.exec(QStringLiteral(
                 "SELECT * FROM tasks WHERE deleted_at IS NULL AND is_completed = 0 AND "
@@ -2210,9 +2246,9 @@ QFuture<QList<Task>> LocalRepository::getPendingReminders() {
 }
 
 QFuture<LocalDeviceInfo> LocalRepository::fetchLocalDevice() {
-    return QtConcurrent::run(&m_threadPool, []() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath]() {
         LocalDeviceInfo info;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(QStringLiteral("SELECT * FROM local_device WHERE singleton_id = 1 LIMIT 1"), db);
         if (q.exec() && q.next()) {
             info.deviceId = q.value(QStringLiteral("device_id")).toString();
@@ -2231,8 +2267,8 @@ QFuture<LocalDeviceInfo> LocalRepository::fetchLocalDevice() {
 }
 
 QFuture<bool> LocalRepository::updateLocalDeviceMeshGroup(const QString &meshGroupIdOrNull) {
-    return QtConcurrent::run(&m_threadPool, [meshGroupIdOrNull]() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, meshGroupIdOrNull]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral("UPDATE local_device SET mesh_group_id = :gid WHERE singleton_id = 1"));
         q.bindValue(QStringLiteral(":gid"), meshGroupIdOrNull.isEmpty() ? QVariant() : QVariant(meshGroupIdOrNull));
@@ -2241,9 +2277,9 @@ QFuture<bool> LocalRepository::updateLocalDeviceMeshGroup(const QString &meshGro
 }
 
 QFuture<bool> LocalRepository::updateLocalDeviceName(const QString &deviceName) {
-    return QtConcurrent::run(&m_threadPool, [deviceName]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, deviceName]() {
         if (deviceName.trimmed().isEmpty()) return false;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral("UPDATE local_device SET device_name = :name WHERE singleton_id = 1"));
         q.bindValue(QStringLiteral(":name"), deviceName.trimmed());
@@ -2274,9 +2310,9 @@ static MeshPeerInfo mapToMeshPeer(const QSqlQuery &q) {
 }
 
 QFuture<QList<MeshPeerInfo>> LocalRepository::fetchMeshPeers(bool includeRevoked) {
-    return QtConcurrent::run(&m_threadPool, [includeRevoked]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, includeRevoked]() {
         QList<MeshPeerInfo> peers;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         const QString sql = includeRevoked
             ? QStringLiteral("SELECT * FROM mesh_peers ORDER BY device_name ASC")
@@ -2289,8 +2325,8 @@ QFuture<QList<MeshPeerInfo>> LocalRepository::fetchMeshPeers(bool includeRevoked
 }
 
 QFuture<MeshPeerInfo> LocalRepository::fetchMeshPeerById(const QString &deviceId) {
-    return QtConcurrent::run(&m_threadPool, [deviceId]() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, deviceId]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT * FROM mesh_peers WHERE device_id = :did LIMIT 1"));
         q.bindValue(QStringLiteral(":did"), deviceId);
@@ -2300,7 +2336,7 @@ QFuture<MeshPeerInfo> LocalRepository::fetchMeshPeerById(const QString &deviceId
 }
 
 QFuture<bool> LocalRepository::upsertMeshPeer(const MeshPeerInfo &peer) {
-    return QtConcurrent::run(&m_threadPool, [peer]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, peer]() {
         if (peer.deviceId.isEmpty() || peer.meshGroupId.isEmpty() || peer.identityPubKey.isEmpty()) return false;
         QJsonArray colArr;
         if (peer.supportedCollections.isEmpty()) {
@@ -2310,7 +2346,7 @@ QFuture<bool> LocalRepository::upsertMeshPeer(const MeshPeerInfo &peer) {
         }
         const QString colsJson = QString::fromUtf8(QJsonDocument(colArr).toJson(QJsonDocument::Compact));
 
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral(R"(
             INSERT INTO mesh_peers
@@ -2331,7 +2367,7 @@ QFuture<bool> LocalRepository::upsertMeshPeer(const MeshPeerInfo &peer) {
         )"));
         q.bindValue(QStringLiteral(":did"), peer.deviceId);
         q.bindValue(QStringLiteral(":gid"), peer.meshGroupId);
-        q.bindValue(QStringLiteral(":name"), peer.deviceName);
+        q.bindValue(QStringLiteral(":name"), peer.deviceName.isEmpty() ? QStringLiteral("") : peer.deviceName);
         q.bindValue(QStringLiteral(":type"), peer.deviceType.isEmpty() ? QStringLiteral("linux_pc") : peer.deviceType);
         q.bindValue(QStringLiteral(":pub"), peer.identityPubKey);
         q.bindValue(QStringLiteral(":ip"), peer.lastIp.isEmpty() ? QVariant() : QVariant(peer.lastIp));
@@ -2340,11 +2376,15 @@ QFuture<bool> LocalRepository::upsertMeshPeer(const MeshPeerInfo &peer) {
         q.bindValue(QStringLiteral(":sync"), peer.lastSyncAt.isValid() ? QVariant(peer.lastSyncAt.toUTC().toString(Qt::ISODateWithMs)) : QVariant());
         q.bindValue(QStringLiteral(":rseq"), peer.lastReceivedPeerSeq);
         q.bindValue(QStringLiteral(":pseq"), peer.lastPushedLocalSeq);
-        q.bindValue(QStringLiteral(":ack"), peer.peerAckHlc);
+        q.bindValue(QStringLiteral(":ack"), peer.peerAckHlc.isEmpty() ? QStringLiteral("") : peer.peerAckHlc);
         q.bindValue(QStringLiteral(":cols"), colsJson);
         q.bindValue(QStringLiteral(":cv"), peer.contractVersion > 0 ? peer.contractVersion : 1);
         q.bindValue(QStringLiteral(":rev"), peer.isRevoked ? 1 : 0);
-        return q.exec();
+        if (!q.exec()) {
+            qWarning() << "[LocalRepository] upsertMeshPeer failed:" << q.lastError().text();
+            return false;
+        }
+        return true;
     });
 }
 
@@ -2353,8 +2393,8 @@ QFuture<bool> LocalRepository::updatePeerSyncState(const QString &deviceId,
                                                    qint64 lastPushedLocalSeq,
                                                    const QString &peerAckHlc,
                                                    const QDateTime &lastSyncAtUtc) {
-    return QtConcurrent::run(&m_threadPool, [deviceId, lastReceivedPeerSeq, lastPushedLocalSeq, peerAckHlc, lastSyncAtUtc]() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, deviceId, lastReceivedPeerSeq, lastPushedLocalSeq, peerAckHlc, lastSyncAtUtc]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral(R"(
             UPDATE mesh_peers SET
@@ -2367,7 +2407,7 @@ QFuture<bool> LocalRepository::updatePeerSyncState(const QString &deviceId,
         )"));
         q.bindValue(QStringLiteral(":rseq"), lastReceivedPeerSeq);
         q.bindValue(QStringLiteral(":pseq"), lastPushedLocalSeq);
-        q.bindValue(QStringLiteral(":ack"), peerAckHlc);
+        q.bindValue(QStringLiteral(":ack"), peerAckHlc.isEmpty() ? QStringLiteral("") : peerAckHlc);
         q.bindValue(QStringLiteral(":sync_at"), (lastSyncAtUtc.isValid() ? lastSyncAtUtc.toUTC() : QDateTime::currentDateTimeUtc()).toString(Qt::ISODateWithMs));
         q.bindValue(QStringLiteral(":did"), deviceId);
         return q.exec();
@@ -2375,8 +2415,8 @@ QFuture<bool> LocalRepository::updatePeerSyncState(const QString &deviceId,
 }
 
 QFuture<bool> LocalRepository::revokeMeshPeer(const QString &deviceId, bool revoked) {
-    return QtConcurrent::run(&m_threadPool, [deviceId, revoked]() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, deviceId, revoked]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral("UPDATE mesh_peers SET is_revoked = :rev WHERE device_id = :did"));
         q.bindValue(QStringLiteral(":rev"), revoked ? 1 : 0);
@@ -2385,9 +2425,17 @@ QFuture<bool> LocalRepository::revokeMeshPeer(const QString &deviceId, bool revo
     });
 }
 
+QFuture<bool> LocalRepository::clearMeshPeers() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath]() {
+        QSqlDatabase db = getThreadDb(dbPath);
+        QSqlQuery q(db);
+        return q.exec(QStringLiteral("DELETE FROM mesh_peers"));
+    });
+}
+
 QFuture<QString> LocalRepository::getSetting(const QString &key, const QString &defaultValue) {
-    return QtConcurrent::run(&m_threadPool, [key, defaultValue]() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, key, defaultValue]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral("SELECT value FROM local_settings WHERE key = :k LIMIT 1"));
         q.bindValue(QStringLiteral(":k"), key);
@@ -2397,8 +2445,8 @@ QFuture<QString> LocalRepository::getSetting(const QString &key, const QString &
 }
 
 QFuture<bool> LocalRepository::setSetting(const QString &key, const QString &value) {
-    return QtConcurrent::run(&m_threadPool, [key, value]() {
-        QSqlDatabase db = getThreadDb();
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, key, value]() {
+        QSqlDatabase db = getThreadDb(dbPath);
         QSqlQuery q(db);
         q.prepare(QStringLiteral(
             "INSERT INTO local_settings (key, value, updated_at) VALUES (:k, :v, :now) "
@@ -2414,9 +2462,9 @@ QFuture<DeltaBatchResult> LocalRepository::fetchDeltasSinceSeq(qint64 sinceSeq,
                                                                const QStringList &collections,
                                                                int limit) {
     const int safeLimit = qBound(1, limit, 250);
-    return QtConcurrent::run(&m_threadPool, [sinceSeq, collections, safeLimit]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, sinceSeq, collections, safeLimit]() {
         DeltaBatchResult res;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
 
         const QStringList canonicalOrder = {
             QStringLiteral("task_lists"),
@@ -2479,10 +2527,116 @@ QFuture<DeltaBatchResult> LocalRepository::fetchDeltasSinceSeq(qint64 sinceSeq,
     });
 }
 
+QFuture<QList<DeltaBatchResult>> LocalRepository::fetchDeltaBatchesSinceSeq(qint64 sinceSeq,
+                                                                            const QStringList &collections,
+                                                                            int maxRecordsPerBatch,
+                                                                            int maxBytesPerBatch) {
+    const int safeMaxRecords = qBound(1, maxRecordsPerBatch, 250);
+    const int safeMaxBytes = qBound(4096, maxBytesPerBatch, 3'500'000);
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, sinceSeq, collections, safeMaxRecords, safeMaxBytes]() {
+        QList<DeltaBatchResult> batches;
+        QSqlDatabase db = getThreadDb(dbPath);
+
+        const QStringList canonicalOrder = {
+            QStringLiteral("task_lists"),
+            QStringLiteral("tasks"),
+            QStringLiteral("task_steps"),
+            QStringLiteral("task_reminders"),
+            QStringLiteral("calendar_events"),
+        };
+
+        auto emptyCollectionsObj = [&canonicalOrder]() {
+            QJsonObject obj;
+            for (const QString &col : canonicalOrder) obj.insert(col, QJsonArray());
+            return obj;
+        };
+
+        QJsonObject curCols = emptyCollectionsObj();
+        int curCount = 0;
+        int curBytes = 256;
+        qint64 overallMaxSeq = sinceSeq;
+        QString overallMaxHlc;
+
+        auto flushCurrent = [&]() {
+            if (curCount == 0 && !batches.isEmpty()) return;
+            DeltaBatchResult b;
+            b.recordCount = curCount;
+            b.batchMaxSeq = 0;
+            b.hasMore = false;
+            QJsonObject obj;
+            obj.insert(QStringLiteral("type"), QStringLiteral("SYNC_DELTA_BATCH"));
+            obj.insert(QStringLiteral("batch_index"), batches.size());
+            obj.insert(QStringLiteral("has_more"), false);
+            obj.insert(QStringLiteral("batch_max_seq"), 0);
+            obj.insert(QStringLiteral("batch_max_hlc"), QString());
+            obj.insert(QStringLiteral("collections"), curCols);
+            b.batchJson = obj;
+            batches.append(b);
+            curCols = emptyCollectionsObj();
+            curCount = 0;
+            curBytes = 256;
+        };
+
+        for (const QString &col : canonicalOrder) {
+            if (!collections.isEmpty() && !collections.contains(col)) continue;
+            const QString table = tableForCollection(col);
+            const QString extraFilter = (col == QLatin1String("task_lists")) ? QStringLiteral(" AND is_special = 0") : QString();
+            QSqlQuery q(db);
+            q.prepare(QStringLiteral("SELECT * FROM %1 WHERE local_seq > :seq%2 ORDER BY local_seq ASC")
+                          .arg(table, extraFilter));
+            q.bindValue(QStringLiteral(":seq"), sinceSeq);
+            if (!q.exec()) continue;
+
+            while (q.next()) {
+                const qint64 rowSeq = q.value(QStringLiteral("local_seq")).toLongLong();
+                const QString rowHlc = q.value(QStringLiteral("hlc")).toString();
+                const QJsonObject rowObj = serializeRowForDelta(col, q);
+                const int estBytes = QJsonDocument(rowObj).toJson(QJsonDocument::Compact).size() + 2;
+
+                if (curCount > 0 && (curCount >= safeMaxRecords || (curBytes + estBytes) > safeMaxBytes)) {
+                    flushCurrent();
+                }
+
+                QJsonArray arr = curCols.value(col).toArray();
+                arr.append(rowObj);
+                curCols.insert(col, arr);
+                curCount++;
+                curBytes += estBytes;
+                if (rowSeq > overallMaxSeq) overallMaxSeq = rowSeq;
+                if (rowHlc > overallMaxHlc) overallMaxHlc = rowHlc;
+            }
+        }
+
+        if (curCount > 0 || batches.isEmpty()) {
+            flushCurrent();
+        }
+
+        // Asegurar watermark sin huecos ni huérfanos entre lotes: solo el último lote avanza batch_max_seq.
+        for (int i = 0; i < batches.size(); ++i) {
+            const bool isLast = (i == batches.size() - 1);
+            batches[i].hasMore = !isLast;
+            batches[i].batchJson.insert(QStringLiteral("batch_index"), i);
+            batches[i].batchJson.insert(QStringLiteral("has_more"), !isLast);
+            if (isLast) {
+                batches[i].batchMaxSeq = overallMaxSeq;
+                batches[i].batchMaxHlc = overallMaxHlc;
+                batches[i].batchJson.insert(QStringLiteral("batch_max_seq"), overallMaxSeq);
+                batches[i].batchJson.insert(QStringLiteral("batch_max_hlc"), overallMaxHlc);
+            } else {
+                batches[i].batchMaxSeq = 0;
+                batches[i].batchMaxHlc.clear();
+                batches[i].batchJson.insert(QStringLiteral("batch_max_seq"), 0);
+                batches[i].batchJson.insert(QStringLiteral("batch_max_hlc"), QString());
+            }
+        }
+        return batches;
+    });
+}
+
 QFuture<MergeBatchResult> LocalRepository::applySyncDeltaBatch(const QJsonObject &batch) {
-    return QtConcurrent::run(&m_threadPool, [batch]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, batch]() {
         MergeBatchResult res;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) {
             res.error = QStringLiteral("ERR_DB_BEGIN_FAILED");
             return res;
@@ -2561,9 +2715,9 @@ QFuture<MergeBatchResult> LocalRepository::applySyncDeltaBatch(const QJsonObject
 }
 
 QFuture<QJsonObject> LocalRepository::fetchActiveIdsBeforeCutoff(const QString &cutoffHlc) {
-    return QtConcurrent::run(&m_threadPool, [cutoffHlc]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, cutoffHlc]() {
         QJsonObject active;
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         const QStringList cols = {
             QStringLiteral("task_lists"),
             QStringLiteral("tasks"),
@@ -2589,15 +2743,97 @@ QFuture<QJsonObject> LocalRepository::fetchActiveIdsBeforeCutoff(const QString &
     });
 }
 
+QFuture<int> LocalRepository::applyActiveIdsDigest(const QJsonObject &digest) {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, digest]() {
+        const QString cutoffHlc = digest.value(QStringLiteral("compaction_cutoff_hlc")).toString();
+        if (cutoffHlc.isEmpty()) return 0;
+
+        const QJsonObject activeObj = digest.value(QStringLiteral("active_ids_before_cutoff")).toObject();
+        QSqlDatabase db = getThreadDb(dbPath);
+        if (!beginImmediate(db)) return 0;
+
+        NodeClockState state;
+        if (!state.load(db)) {
+            rollbackTx(db);
+            return 0;
+        }
+
+        const QString nowIso = nowUtcIsoMs();
+        const QStringList cols = {
+            QStringLiteral("task_lists"),
+            QStringLiteral("tasks"),
+            QStringLiteral("task_steps"),
+            QStringLiteral("task_reminders"),
+        };
+
+        int tombstonedCount = 0;
+        for (const QString &col : cols) {
+            QSet<QString> peerActiveIds;
+            const QJsonArray arr = activeObj.value(col).toArray();
+            for (const auto &v : arr) {
+                const QString id = v.toString();
+                if (!id.isEmpty()) peerActiveIds.insert(id);
+            }
+
+            QSqlQuery sel(db);
+            const QString extra = (col == QLatin1String("task_lists"))
+                ? QStringLiteral(" AND is_special = 0 AND id != '%1'").arg(QString::fromLatin1(TaskList::kInboxListId))
+                : QString();
+            sel.prepare(QStringLiteral("SELECT id FROM %1 WHERE deleted_at IS NULL AND hlc < :cutoff%2").arg(col, extra));
+            sel.bindValue(QStringLiteral(":cutoff"), cutoffHlc);
+            if (!sel.exec()) continue;
+
+            QStringList toDelete;
+            while (sel.next()) {
+                const QString id = sel.value(0).toString();
+                if (!peerActiveIds.contains(id)) {
+                    toDelete.append(id);
+                }
+            }
+
+            for (const QString &id : toDelete) {
+                qint64 seq = 0;
+                const HlcStamp stamp = state.nextLocalMutation(seq);
+                QSqlQuery upd(db);
+                upd.prepare(QStringLiteral(
+                    "UPDATE %1 SET deleted_at = :del, updated_at = :upd, "
+                    "hlc_ts_ms = :ts, hlc_counter = :cnt, origin_device_id = :did, hlc = :hlc, local_seq = :seq "
+                    "WHERE id = :id AND deleted_at IS NULL").arg(col));
+                upd.bindValue(QStringLiteral(":del"), nowIso);
+                upd.bindValue(QStringLiteral(":upd"), nowIso);
+                upd.bindValue(QStringLiteral(":ts"), stamp.tsMs);
+                upd.bindValue(QStringLiteral(":cnt"), stamp.counter);
+                upd.bindValue(QStringLiteral(":did"), stamp.originDeviceId);
+                upd.bindValue(QStringLiteral(":hlc"), stamp.hlc);
+                upd.bindValue(QStringLiteral(":seq"), seq);
+                upd.bindValue(QStringLiteral(":id"), id);
+                if (upd.exec() && upd.numRowsAffected() > 0) {
+                    tombstonedCount++;
+                    if (col == QLatin1String("task_lists") || col == QLatin1String("tasks")) {
+                        cascadeTombstoneToChildrenIfOlder(db, state, col, id, stamp, nowIso);
+                    }
+                }
+            }
+        }
+
+        if (!state.persist(db)) {
+            rollbackTx(db);
+            return 0;
+        }
+        commitTx(db);
+        return tombstonedCount;
+    });
+}
+
 QFuture<CompactionResult> LocalRepository::compactTombstones(const QDateTime &nowUtc) {
-    return QtConcurrent::run(&m_threadPool, [nowUtc]() {
+    return QtConcurrent::run(&m_threadPool, [dbPath = m_dbPath, nowUtc]() {
         CompactionResult res;
         const QDateTime refNow = nowUtc.isValid() ? nowUtc.toUTC() : QDateTime::currentDateTimeUtc();
         const QString cutoff30Iso = refNow.addDays(-30).toString(Qt::ISODateWithMs);
         const QString cutoff90Iso = refNow.addDays(-90).toString(Qt::ISODateWithMs);
         const QString cutoff180Iso = refNow.addDays(-180).toString(Qt::ISODateWithMs);
 
-        QSqlDatabase db = getThreadDb();
+        QSqlDatabase db = getThreadDb(dbPath);
         if (!beginImmediate(db)) return res;
 
         QString currentMinRetained;

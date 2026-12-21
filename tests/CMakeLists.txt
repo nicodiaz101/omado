@@ -10,6 +10,8 @@ set(TEST_TARGETS
     tst_NotificationService
     tst_ReminderService
     tst_DaemonService
+    tst_MeshCrypto
+    tst_AvahiDiscoveryService
     tst_SyncEngine
     tst_TaskModel
     tst_TaskListModel

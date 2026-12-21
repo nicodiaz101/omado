@@ -8,7 +8,10 @@ class Database : public QObject {
     Q_OBJECT
 public:
     explicit Database(QObject *parent = nullptr);
+    explicit Database(const QString &customDbPath, QObject *parent = nullptr);
     ~Database() override;
+
+    QString databasePath() const { return m_dbPath; }
 
     // Inicializa la conexión y aplica migraciones (incluyendo v7 -> v8).
     bool initialize();
@@ -24,5 +27,8 @@ private:
     bool executeSql(const QString &sql);
 
     QSqlDatabase m_db;
+    QString      m_customDbPath;
+    QString      m_dbPath;
+    QString      m_connectionName;
     QString      m_pendingIdentityPrivKey;
 };

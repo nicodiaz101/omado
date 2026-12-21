@@ -197,14 +197,13 @@ int main(int argc, char *argv[])
         reminderService.start();
 
         KeychainStore keychain;
+        QString pendingPriv;
         if (!QStandardPaths::isTestModeEnabled()) {
             keychain.purgeLegacyMicrosoftCredentials();
-            const QString pendingPriv = db.takePendingIdentityPrivKeyBase64Url();
-            if (!pendingPriv.isEmpty()) {
-                keychain.writeKey(QLatin1String(KeychainStore::kKeyDeviceIdentityPrivKey), pendingPriv);
-            }
+            pendingPriv = db.takePendingIdentityPrivKeyBase64Url();
         }
         SyncEngine syncEngine(&repo, true);
+        syncEngine.setKeychainStore(&keychain);
 
         DaemonService daemonService(&repo);
         UpdateService updateService(&syncEngine);
@@ -215,11 +214,11 @@ int main(int argc, char *argv[])
             Q_UNUSED(actionKey);
             emit daemonService.TodayTasksChanged();
             emit daemonService.TasksChanged(QString());
-            syncEngine.scheduleSync(1000);
+            syncEngine.notifyLocalDataChanged();
         });
         // Solo mutaciones locales reales disparan sincronización (nunca TasksChanged emitido tras syncFinished)
         QObject::connect(&daemonService, &DaemonService::LocalDataChanged, &syncEngine, [&syncEngine]() {
-            syncEngine.scheduleSync(1000);
+            syncEngine.notifyLocalDataChanged();
         });
         QObject::connect(&daemonService, &DaemonService::SyncRequested, &syncEngine, &SyncEngine::syncNow);
         QObject::connect(&daemonService, &DaemonService::SyncScheduled, &syncEngine, &SyncEngine::scheduleSync);
@@ -235,6 +234,7 @@ int main(int argc, char *argv[])
             return 1;
         }
 
+        syncEngine.initializeMesh(pendingPriv, SyncEngine::kDefaultMeshPort, true);
         updateService.startPeriodicChecks(60'000, 43'200'000);
         qDebug() << "[Daemon] OmaDo daemon iniciado correctamente";
         return app.exec();

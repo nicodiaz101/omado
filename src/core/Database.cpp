@@ -308,11 +308,26 @@ bool createV8Indexes(std::function<bool(const QString &)> exec) {
 Database::Database(QObject *parent) : QObject(parent) {
 }
 
+Database::Database(const QString &customDbPath, QObject *parent)
+    : QObject(parent), m_customDbPath(customDbPath) {
+}
+
 Database::~Database() {
     if (!m_pendingIdentityPrivKey.isEmpty()) {
         OPENSSL_cleanse(m_pendingIdentityPrivKey.data(),
                         static_cast<size_t>(m_pendingIdentityPrivKey.size()) * sizeof(QChar));
         m_pendingIdentityPrivKey.clear();
+    }
+    if (!m_connectionName.isEmpty()) {
+        {
+            if (m_db.isOpen()) {
+                m_db.close();
+            }
+            m_db = QSqlDatabase();
+        }
+        if (QSqlDatabase::contains(m_connectionName)) {
+            QSqlDatabase::removeDatabase(m_connectionName);
+        }
     }
 }
 
@@ -327,18 +342,28 @@ QString Database::takePendingIdentityPrivKeyBase64Url() {
 }
 
 bool Database::initialize() {
-    QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    QDir().mkpath(dataDir);
-    if (!QFile::setPermissions(dataDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)) {
-        qWarning() << "[Database] No se pudieron restringir permisos 0700 en:" << dataDir;
-    }
-    QString dbPath = dataDir + QStringLiteral("/omado.db");
-
-    if (QSqlDatabase::contains(QStringLiteral("qt_sql_default_connection"))) {
-        m_db = QSqlDatabase::database(QStringLiteral("qt_sql_default_connection"));
+    QString dbPath;
+    if (!m_customDbPath.isEmpty()) {
+        const QFileInfo fi(m_customDbPath);
+        QDir().mkpath(fi.absolutePath());
+        QFile::setPermissions(fi.absolutePath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        dbPath = fi.absoluteFilePath();
+        m_connectionName = QStringLiteral("omado_db_init_%1").arg(newUuidV4Lower());
+        m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
     } else {
-        m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"));
+        QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        QDir().mkpath(dataDir);
+        if (!QFile::setPermissions(dataDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)) {
+            qWarning() << "[Database] No se pudieron restringir permisos 0700 en:" << dataDir;
+        }
+        dbPath = dataDir + QStringLiteral("/omado.db");
+        if (QSqlDatabase::contains(QStringLiteral("qt_sql_default_connection"))) {
+            m_db = QSqlDatabase::database(QStringLiteral("qt_sql_default_connection"));
+        } else {
+            m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"));
+        }
     }
+    m_dbPath = dbPath;
     m_db.setDatabaseName(dbPath);
 
     if (!m_db.open()) {

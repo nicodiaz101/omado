@@ -74,7 +74,10 @@ class LocalRepository : public QObject {
     Q_OBJECT
 public:
     explicit LocalRepository(QObject *parent = nullptr);
+    explicit LocalRepository(const QString &customDbPath, QObject *parent = nullptr);
     ~LocalRepository() override;
+
+    QString databasePath() const { return m_dbPath; }
 
     // Listas y tareas (todas filtran WHERE deleted_at IS NULL)
     QFuture<QList<TaskList>> fetchLists();
@@ -137,6 +140,7 @@ public:
                                       const QString &peerAckHlc,
                                       const QDateTime &lastSyncAtUtc);
     QFuture<bool> revokeMeshPeer(const QString &deviceId, bool revoked = true);
+    QFuture<bool> clearMeshPeers();
 
     QFuture<QString> getSetting(const QString &key, const QString &defaultValue = QString());
     QFuture<bool> setSetting(const QString &key, const QString &value);
@@ -145,10 +149,16 @@ public:
     QFuture<DeltaBatchResult> fetchDeltasSinceSeq(qint64 sinceSeq,
                                                   const QStringList &collections,
                                                   int limit = 250);
+    QFuture<QList<DeltaBatchResult>> fetchDeltaBatchesSinceSeq(qint64 sinceSeq,
+                                                               const QStringList &collections,
+                                                               int maxRecordsPerBatch = 250,
+                                                               int maxBytesPerBatch = 900'000);
     QFuture<MergeBatchResult> applySyncDeltaBatch(const QJsonObject &batch);
     QFuture<QJsonObject> fetchActiveIdsBeforeCutoff(const QString &cutoffHlc);
+    QFuture<int> applyActiveIdsDigest(const QJsonObject &digest);
     QFuture<CompactionResult> compactTombstones(const QDateTime &nowUtc = QDateTime::currentDateTimeUtc());
 
 private:
+    QString     m_dbPath;
     QThreadPool m_threadPool;
 };

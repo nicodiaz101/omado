@@ -26,6 +26,10 @@ add_library(omado_lib STATIC
     src/core/ReminderService.cpp
     src/core/DaemonService.cpp
     src/core/KeychainStore.cpp
+    src/core/MeshCrypto.cpp
+    src/core/QrImageProvider.cpp
+    src/core/AvahiDiscoveryService.cpp
+    src/core/MeshPeerSession.cpp
     src/core/SyncEngine.cpp
     src/models/LocalRepository.cpp
     src/models/TaskListModel.cpp

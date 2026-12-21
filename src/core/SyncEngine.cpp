@@ -1,20 +1,30 @@
 #include "SyncEngine.h"
+#include "KeychainStore.h"
 #include "../models/LocalRepository.h"
-#include <QStandardPaths>
-#include <QtDBus/QDBusConnection>
-#include <QtDBus/QDBusMessage>
+
+#include <QDBusConnection>
+#include <QDBusMessage>
 #include <QDebug>
+#include <QFutureWatcher>
+#include <QHostAddress>
+#include <QNetworkAddressEntry>
+#include <QNetworkInterface>
+#include <QPointer>
+#include <QRandomGenerator>
+#include <QStandardPaths>
+#include <QSysInfo>
 
 SyncEngine::SyncEngine(LocalRepository *repo, bool isDaemonMode, QObject *parent)
     : QObject(parent)
     , m_repo(repo)
     , m_timer(new QTimer(this))
     , m_debounceTimer(new QTimer(this))
-    , m_isDaemonMode(isDaemonMode)
-{
+    , m_compactionTimer(new QTimer(this))
+    , m_isDaemonMode(isDaemonMode) {
     m_debounceTimer->setSingleShot(true);
     connect(m_debounceTimer, &QTimer::timeout, this, &SyncEngine::syncNow);
     connect(m_timer, &QTimer::timeout, this, &SyncEngine::syncNow);
+    connect(m_compactionTimer, &QTimer::timeout, this, &SyncEngine::runTombstoneCompaction);
 
     if (!m_isDaemonMode && !QStandardPaths::isTestModeEnabled()) {
         QDBusConnection bus = QDBusConnection::sessionBus();
@@ -28,9 +38,172 @@ SyncEngine::SyncEngine(LocalRepository *repo, bool isDaemonMode, QObject *parent
                         QStringLiteral("/io/omarchy/OmaDo"),
                         QStringLiteral("io.omarchy.OmaDo"),
                         QStringLiteral("SyncFinished"),
-                        this, SLOT(onRemoteSyncFinished(bool, QString)));
+                        this, SLOT(onRemoteSyncFinished(bool,QString)));
         }
     }
+}
+
+SyncEngine::~SyncEngine() {
+    stopNetworkServices();
+    m_identityPrivSeed32.cleanse();
+    m_groupMasterKey.cleanse();
+    m_authKey32.cleanse();
+}
+
+void SyncEngine::setKeychainStore(KeychainStore *keychain) {
+    m_keychain = keychain;
+}
+
+void SyncEngine::initializeMesh(const QString &pendingIdentityPrivKeyB64,
+                                quint16 preferredPort,
+                                bool enableDiscovery) {
+    if (!m_isDaemonMode || !m_repo) return;
+    m_preferredPort = preferredPort;
+    m_enableDiscovery = enableDiscovery;
+
+    QPointer<SyncEngine> guard(this);
+    auto *watcher = new QFutureWatcher<LocalDeviceInfo>(this);
+    connect(watcher, &QFutureWatcher<LocalDeviceInfo>::finished, this,
+            [guard, watcher, pendingIdentityPrivKeyB64, preferredPort, enableDiscovery]() {
+        const LocalDeviceInfo info = watcher->result();
+        watcher->deleteLater();
+        if (!guard) return;
+
+        guard->m_deviceId = info.deviceId.trimmed().toLower();
+        guard->m_deviceName = info.deviceName.isEmpty() ? QSysInfo::machineHostName() : info.deviceName;
+        guard->m_deviceType = info.deviceType.isEmpty() ? QStringLiteral("linux_pc") : info.deviceType;
+        guard->m_meshGroupId = info.meshGroupId.trimmed().toLower();
+        guard->m_currentLocalSeq = qMax<qint64>(0, info.nextLocalSeq - 1);
+        MeshCrypto::fromBase64UrlNoPad(info.identityPubKey, guard->m_identityPubKey32, MeshCrypto::kEd25519PubKeySize);
+
+        guard->refreshKnownPeerCount();
+        guard->m_compactionTimer->start(kCompactionIntervalMs);
+        QTimer::singleShot(2500, guard.data(), &SyncEngine::runTombstoneCompaction);
+
+        if (!guard->m_testModeOverride) {
+            guard->loadKeychainAndStart(pendingIdentityPrivKeyB64, preferredPort, enableDiscovery);
+        }
+        emit guard->meshStateChanged();
+    });
+    watcher->setFuture(m_repo->fetchLocalDevice());
+}
+
+void SyncEngine::loadKeychainAndStart(const QString &pendingPrivB64,
+                                      quint16 preferredPort,
+                                      bool enableDiscovery) {
+    if (!pendingPrivB64.isEmpty()) {
+        QByteArray privRaw;
+        if (MeshCrypto::fromBase64UrlNoPad(pendingPrivB64, privRaw, MeshCrypto::kEd25519SeedSize)) {
+            m_identityPrivSeed32 = MeshCrypto::SecretBytes(std::move(privRaw));
+            QByteArray derivedPub;
+            if (MeshCrypto::deriveEd25519PublicKey(m_identityPrivSeed32.data, derivedPub)) {
+                m_identityPubKey32 = derivedPub;
+            }
+        }
+    }
+
+    if (!m_keychain) {
+        return;
+    }
+
+    auto loadGroupKey = [this, preferredPort, enableDiscovery]() {
+        m_keychain->readKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey),
+                            [this, preferredPort, enableDiscovery](const QString &val, bool ok) {
+            if (!ok || val.isEmpty()) {
+                emit meshStateChanged();
+                return;
+            }
+            QByteArray raw;
+            if (!MeshCrypto::fromBase64UrlNoPad(val, raw, MeshCrypto::kGroupKeySize)) {
+                qWarning() << "[SyncEngine] Invalid mesh_group_master_key in keyring";
+                return;
+            }
+            m_groupMasterKey = MeshCrypto::SecretBytes(std::move(raw));
+            activateLoadedCredentials(preferredPort, enableDiscovery);
+        });
+    };
+
+    if (!pendingPrivB64.isEmpty()) {
+        m_keychain->writeKey(QLatin1String(KeychainStore::kKeyDeviceIdentityPrivKey),
+                             pendingPrivB64,
+                             [loadGroupKey](bool, const QString &) {
+            loadGroupKey();
+        });
+        return;
+    }
+
+    m_keychain->readKey(QLatin1String(KeychainStore::kKeyDeviceIdentityPrivKey),
+                        [this, loadGroupKey](const QString &privVal, bool ok) {
+        if (!ok || privVal.isEmpty()) {
+            qInfo() << "[SyncEngine] Device identity private key not found in keyring; mesh listener disabled";
+            return;
+        }
+        QByteArray privRaw;
+        if (!MeshCrypto::fromBase64UrlNoPad(privVal, privRaw, MeshCrypto::kEd25519SeedSize)) {
+            qWarning() << "[SyncEngine] Invalid device_identity_privkey in keyring";
+            return;
+        }
+        m_identityPrivSeed32 = MeshCrypto::SecretBytes(std::move(privRaw));
+        loadGroupKey();
+    });
+}
+
+void SyncEngine::activateLoadedCredentials(quint16 preferredPort, bool enableDiscovery) {
+    if (m_groupMasterKey.isEmpty() || m_identityPrivSeed32.isEmpty() || m_deviceId.isEmpty()) {
+        return;
+    }
+    const QString derivedGid = MeshCrypto::deriveMeshGroupId(m_groupMasterKey.data);
+    const QString derivedHint = MeshCrypto::deriveMdnsGroupHint(m_groupMasterKey.data);
+    QString err;
+    if (!MeshCrypto::deriveAuthKey(m_groupMasterKey.data, m_authKey32, &err)) {
+        qWarning() << "[SyncEngine] Failed to derive auth key:" << err;
+        return;
+    }
+
+    m_meshGroupId = derivedGid;
+    m_mdnsGroupHint = derivedHint;
+    if (m_repo) {
+        m_repo->updateLocalDeviceMeshGroup(m_meshGroupId);
+    }
+
+    startNetworkServices(preferredPort, enableDiscovery);
+    emit meshStateChanged();
+}
+
+void SyncEngine::setMeshCredentialsForTesting(const QByteArray &groupKey32,
+                                              const QByteArray &identityPrivSeed32,
+                                              quint16 preferredPort,
+                                              bool enableDiscovery) {
+    if (!QStandardPaths::isTestModeEnabled()) {
+        qWarning() << "[SyncEngine] setMeshCredentialsForTesting ignored outside test mode";
+        return;
+    }
+    if (groupKey32.size() != MeshCrypto::kGroupKeySize || identityPrivSeed32.size() != MeshCrypto::kEd25519SeedSize) {
+        qWarning() << "[SyncEngine] Invalid test credential lengths";
+        return;
+    }
+
+    m_testModeOverride = true;
+    m_preferredPort = preferredPort;
+    m_enableDiscovery = enableDiscovery;
+    m_groupMasterKey = MeshCrypto::SecretBytes(groupKey32);
+    m_identityPrivSeed32 = MeshCrypto::SecretBytes(identityPrivSeed32);
+    MeshCrypto::deriveEd25519PublicKey(m_identityPrivSeed32.data, m_identityPubKey32);
+
+    if (m_repo && m_deviceId.isEmpty()) {
+        const LocalDeviceInfo info = m_repo->fetchLocalDevice().result();
+        m_deviceId = info.deviceId.trimmed().toLower();
+        m_deviceName = info.deviceName.isEmpty() ? QStringLiteral("test-pc") : info.deviceName;
+        m_deviceType = info.deviceType.isEmpty() ? QStringLiteral("linux_pc") : info.deviceType;
+        m_currentLocalSeq = qMax<qint64>(0, info.nextLocalSeq - 1);
+    }
+
+    activateLoadedCredentials(preferredPort, enableDiscovery);
+}
+
+void SyncEngine::simulatePeerDiscoveredForTesting(const DiscoveredPeer &peer) {
+    if (!QStandardPaths::isTestModeEnabled()) return;
+    onPeerDiscovered(peer);
 }
 
 void SyncEngine::onRemoteSyncStarted() {
@@ -71,9 +244,165 @@ void SyncEngine::scheduleSync(int delayMs) {
     }
 }
 
-void SyncEngine::syncNow() {
-    if (m_isSyncing) return;
+void SyncEngine::notifyLocalDataChanged() {
+    if (!m_isDaemonMode || !m_repo) return;
+    QPointer<SyncEngine> guard(this);
+    auto *watcher = new QFutureWatcher<LocalDeviceInfo>(this);
+    connect(watcher, &QFutureWatcher<LocalDeviceInfo>::finished, this, [guard, watcher]() {
+        const LocalDeviceInfo info = watcher->result();
+        watcher->deleteLater();
+        if (!guard) return;
+        guard->m_currentLocalSeq = qMax<qint64>(0, info.nextLocalSeq - 1);
+        if (guard->m_discovery) {
+            guard->m_discovery->updatePublishedSeq(guard->m_currentLocalSeq);
+        }
+    });
+    watcher->setFuture(m_repo->fetchLocalDevice());
+    scheduleSync(1000);
+}
 
+void SyncEngine::refreshKnownPeerCount() {
+    if (!m_repo) return;
+    QPointer<SyncEngine> guard(this);
+    auto *watcher = new QFutureWatcher<QList<MeshPeerInfo>>(this);
+    connect(watcher, &QFutureWatcher<QList<MeshPeerInfo>>::finished, this, [guard, watcher]() {
+        const QList<MeshPeerInfo> peers = watcher->result();
+        watcher->deleteLater();
+        if (!guard) return;
+        int count = 0;
+        for (const MeshPeerInfo &p : peers) {
+            if (!p.isRevoked && (guard->m_meshGroupId.isEmpty() || p.meshGroupId == guard->m_meshGroupId)) {
+                count++;
+            }
+        }
+        if (guard->m_knownPeerCount != count) {
+            guard->m_knownPeerCount = count;
+            emit guard->peersChanged();
+        }
+    });
+    watcher->setFuture(m_repo->fetchMeshPeers(false));
+}
+
+void SyncEngine::startNetworkServices(quint16 preferredPort, bool enableDiscovery) {
+    stopNetworkServices();
+    if (!isLinked()) return;
+
+    if (!startTcpServer(preferredPort)) {
+        qWarning() << "[SyncEngine] Could not start TCP server";
+        return;
+    }
+
+    if (enableDiscovery) {
+        if (!m_discovery) {
+            m_discovery = new AvahiDiscoveryService(this);
+            connect(m_discovery, &AvahiDiscoveryService::peerDiscovered, this, &SyncEngine::onPeerDiscovered);
+            connect(m_discovery, &AvahiDiscoveryService::peerRemoved, this, &SyncEngine::onPeerRemoved);
+            connect(m_discovery, &AvahiDiscoveryService::availabilityChanged, this, &SyncEngine::meshStateChanged);
+        }
+        m_discovery->start(m_deviceId, m_mdnsGroupHint, QStringLiteral("pc"), m_listenPort, m_currentLocalSeq);
+    }
+}
+
+void SyncEngine::stopNetworkServices() {
+    for (QTimer *t : m_tieBreakTimers) {
+        t->stop();
+        t->deleteLater();
+    }
+    m_tieBreakTimers.clear();
+    m_discoveredPeers.clear();
+
+    if (m_discovery) {
+        m_discovery->stop();
+    }
+
+    const QList<MeshPeerSession *> sessions = m_allSessions.values();
+    for (MeshPeerSession *s : sessions) {
+        s->closeGracefully();
+    }
+    m_authenticatedSessions.clear();
+
+    if (m_server) {
+        m_server->close();
+        m_server->deleteLater();
+        m_server = nullptr;
+    }
+    if (m_listenPort != 0) {
+        m_listenPort = 0;
+        emit meshStateChanged();
+    }
+}
+
+bool SyncEngine::startTcpServer(quint16 preferredPort) {
+    m_server = new QTcpServer(this);
+    connect(m_server, &QTcpServer::newConnection, this, &SyncEngine::onIncomingConnection);
+
+    if (!m_server->listen(QHostAddress::Any, preferredPort)) {
+        // Fallback automático a puerto efímero si 47831 está ocupado.
+        if (preferredPort == 0 || !m_server->listen(QHostAddress::Any, 0)) {
+            qWarning() << "[SyncEngine] TCP listen failed:" << m_server->errorString();
+            m_server->deleteLater();
+            m_server = nullptr;
+            return false;
+        }
+    }
+    m_listenPort = m_server->serverPort();
+    emit meshStateChanged();
+    return true;
+}
+
+MeshPeerSession::LocalIdentity SyncEngine::buildLocalIdentity() const {
+    MeshPeerSession::LocalIdentity id;
+    id.deviceId = m_deviceId;
+    id.deviceName = m_deviceName;
+    id.deviceType = m_deviceType;
+    id.identityPubKey32 = m_identityPubKey32;
+    id.identityPrivSeed32 = m_identityPrivSeed32;
+    id.authKey32 = m_authKey32;
+    id.meshGroupId = m_meshGroupId;
+    id.supportedCollections = {
+        QStringLiteral("task_lists"),
+        QStringLiteral("tasks"),
+        QStringLiteral("task_steps"),
+        QStringLiteral("task_reminders"),
+        QStringLiteral("calendar_events"),
+    };
+    id.schemaVersion = 8;
+    return id;
+}
+
+void SyncEngine::onIncomingConnection() {
+    while (m_server && m_server->hasPendingConnections()) {
+        QTcpSocket *sock = m_server->nextPendingConnection();
+        if (!isLinked()) {
+            sock->abort();
+            sock->deleteLater();
+            continue;
+        }
+        auto *session = new MeshPeerSession(sock, false, buildLocalIdentity(), m_repo, this);
+        m_allSessions.insert(session);
+        connect(session, &MeshPeerSession::peerAuthVerified, this, &SyncEngine::onSessionPeerAuthVerified);
+        connect(session, &MeshPeerSession::syncCompleted, this, &SyncEngine::onSessionSyncCompleted);
+        connect(session, &MeshPeerSession::sessionFailed, this, &SyncEngine::onSessionFailed);
+        connect(session, &MeshPeerSession::sessionClosed, this, &SyncEngine::onSessionClosed);
+        beginSyncRunIfIdle();
+        session->startInbound();
+    }
+}
+
+void SyncEngine::dialPeerNow(const QString &ip, quint16 port, const QString &expectedPeerId) {
+    if (!isLinked() || ip.trimmed().isEmpty() || port == 0) return;
+
+    auto *session = new MeshPeerSession(nullptr, true, buildLocalIdentity(), m_repo, this);
+    m_allSessions.insert(session);
+    connect(session, &MeshPeerSession::peerAuthVerified, this, &SyncEngine::onSessionPeerAuthVerified);
+    connect(session, &MeshPeerSession::syncCompleted, this, &SyncEngine::onSessionSyncCompleted);
+    connect(session, &MeshPeerSession::sessionFailed, this, &SyncEngine::onSessionFailed);
+    connect(session, &MeshPeerSession::sessionClosed, this, &SyncEngine::onSessionClosed);
+    beginSyncRunIfIdle();
+    session->startOutbound(ip.trimmed(), port, expectedPeerId);
+}
+
+void SyncEngine::syncNow() {
     if (!m_isDaemonMode && !QStandardPaths::isTestModeEnabled()) {
         QDBusConnection bus = QDBusConnection::sessionBus();
         if (bus.isConnected()) {
@@ -81,21 +410,403 @@ void SyncEngine::syncNow() {
                 QStringLiteral("io.omarchy.OmaDo"),
                 QStringLiteral("/io/omarchy/OmaDo"),
                 QStringLiteral("io.omarchy.OmaDo"),
-                QStringLiteral("RequestSync")
-            );
+                QStringLiteral("RequestSync"));
             bus.send(msg);
         }
         return;
     }
 
-    // Stub Fase 1: el motor de malla P2P LAN E2E se implementa en Fase 3.
-    m_isSyncing = true;
-    emit syncStatusChanged();
-    emit syncStarted();
+    if (!isLinked()) {
+        if (m_isSyncing) return;
+        m_isSyncing = true;
+        emit syncStatusChanged();
+        emit syncStarted();
 
+        m_isSyncing = false;
+        m_lastSyncedAt = QDateTime::currentDateTimeUtc();
+        emit lastSyncedAtChanged();
+        emit syncStatusChanged();
+        emit syncFinished(true, QStringLiteral("Local mode"));
+        return;
+    }
+
+    if (m_repo) {
+        const LocalDeviceInfo info = m_repo->fetchLocalDevice().result();
+        m_currentLocalSeq = qMax<qint64>(0, info.nextLocalSeq - 1);
+        if (m_discovery) {
+            m_discovery->updatePublishedSeq(m_currentLocalSeq);
+        }
+    }
+
+    if (m_discoveredPeers.isEmpty()) {
+        if (!m_isSyncing) {
+            m_isSyncing = true;
+            emit syncStatusChanged();
+            emit syncStarted();
+            m_isSyncing = false;
+            m_lastSyncedAt = QDateTime::currentDateTimeUtc();
+            emit lastSyncedAtChanged();
+            emit syncStatusChanged();
+            emit syncFinished(true, QStringLiteral("No mesh peers online"));
+        }
+        return;
+    }
+
+    for (const DiscoveredPeer &peer : m_discoveredPeers) {
+        if (!m_authenticatedSessions.contains(peer.deviceId)) {
+            schedulePeerDialWithTieBreak(peer);
+        }
+    }
+}
+
+void SyncEngine::syncWithPeer(const QString &ip, quint16 port, const QString &expectedPeerId) {
+    if (!m_isDaemonMode || !isLinked()) return;
+    dialPeerNow(ip, port, expectedPeerId);
+}
+
+void SyncEngine::onPeerDiscovered(const DiscoveredPeer &peer) {
+    if (peer.deviceId == m_deviceId || peer.groupHint != m_mdnsGroupHint) return;
+    const bool isNew = !m_discoveredPeers.contains(peer.deviceId);
+    m_discoveredPeers.insert(peer.deviceId, peer);
+    if (isNew) {
+        emit peersChanged();
+    }
+
+    // Comprobar si el par ya está en convergencia exacta antes de abrir TCP.
+    if (!m_repo) return;
+    QPointer<SyncEngine> guard(this);
+    auto *watcher = new QFutureWatcher<MeshPeerInfo>(this);
+    connect(watcher, &QFutureWatcher<MeshPeerInfo>::finished, this, [guard, watcher, peer, isNew]() {
+        const MeshPeerInfo known = watcher->result();
+        watcher->deleteLater();
+        if (!guard) return;
+        if (!known.deviceId.isEmpty() && known.isRevoked) return;
+
+        const bool hasRemoteDelta = known.deviceId.isEmpty() || peer.seq > known.lastReceivedPeerSeq;
+        const bool hasLocalDelta = known.deviceId.isEmpty() || guard->m_currentLocalSeq > known.lastPushedLocalSeq;
+        if (!isNew && !hasRemoteDelta && !hasLocalDelta) {
+            return; // En reposo convergente: consumo cero.
+        }
+        guard->schedulePeerDialWithTieBreak(peer);
+    });
+    watcher->setFuture(m_repo->fetchMeshPeerById(peer.deviceId));
+}
+
+void SyncEngine::onPeerRemoved(const QString &peerDeviceId) {
+    cancelTieBreakTimer(peerDeviceId);
+    if (m_discoveredPeers.remove(peerDeviceId) > 0) {
+        emit peersChanged();
+    }
+}
+
+void SyncEngine::cancelTieBreakTimer(const QString &peerDeviceId) {
+    auto it = m_tieBreakTimers.find(peerDeviceId);
+    if (it != m_tieBreakTimers.end()) {
+        QTimer *t = it.value();
+        t->stop();
+        t->deleteLater();
+        m_tieBreakTimers.erase(it);
+    }
+}
+
+void SyncEngine::schedulePeerDialWithTieBreak(const DiscoveredPeer &peer) {
+    if (!isLinked() || m_authenticatedSessions.contains(peer.deviceId)) return;
+
+    // Regla lexicográfica §4.2: min(self, peer) marca inmediatamente; el mayor espera 1500ms + jitter.
+    if (m_deviceId.compare(peer.deviceId, Qt::CaseSensitive) < 0) {
+        cancelTieBreakTimer(peer.deviceId);
+        dialPeerNow(peer.address, peer.port, peer.deviceId);
+        return;
+    }
+
+    if (m_tieBreakTimers.contains(peer.deviceId)) return;
+    auto *waitTimer = new QTimer(this);
+    waitTimer->setSingleShot(true);
+    const int jitter = QRandomGenerator::global()->bounded(kTieBreakJitterMaxMs + 1);
+    m_tieBreakTimers.insert(peer.deviceId, waitTimer);
+    connect(waitTimer, &QTimer::timeout, this, [this, did = peer.deviceId, addr = peer.address, port = peer.port]() {
+        cancelTieBreakTimer(did);
+        if (!m_authenticatedSessions.contains(did) && !m_completedPeersThisRun.contains(did)) {
+            dialPeerNow(addr, port, did);
+        }
+    });
+    waitTimer->start(kTieBreakWaitMs + jitter);
+}
+
+void SyncEngine::onSessionPeerAuthVerified(const QString &peerDeviceId,
+                                           const QString &peerDeviceName,
+                                           const QString &peerDeviceType,
+                                           const QString &peerPubKeyBase64Url,
+                                           const QStringList &peerCollections,
+                                           int peerContractVersion) {
+    auto *session = qobject_cast<MeshPeerSession *>(sender());
+    if (!session || !m_repo) return;
+
+    QPointer<SyncEngine> guard(this);
+    QPointer<MeshPeerSession> sessionGuard(session);
+    auto *watcher = new QFutureWatcher<MeshPeerInfo>(this);
+    connect(watcher, &QFutureWatcher<MeshPeerInfo>::finished, this,
+            [guard, sessionGuard, watcher, peerDeviceId, peerDeviceName, peerDeviceType,
+             peerPubKeyBase64Url, peerCollections, peerContractVersion]() {
+        const MeshPeerInfo existing = watcher->result();
+        watcher->deleteLater();
+        if (!guard || !sessionGuard || sessionGuard->state() == MeshPeerSession::State::Closed) return;
+
+        // 1. Verificar revocación y pinning Ed25519 (TOFU dentro del grupo autenticado AEAD).
+        if (!existing.deviceId.isEmpty()) {
+            if (existing.isRevoked) {
+                emit guard->peerRejected(peerDeviceId, QStringLiteral("ERR_PEER_REVOKED"));
+                sessionGuard->abortWithError(QStringLiteral("ERR_PEER_REVOKED"), true);
+                return;
+            }
+            if (existing.meshGroupId != guard->m_meshGroupId) {
+                emit guard->peerRejected(peerDeviceId, QStringLiteral("ERR_GROUP_MISMATCH"));
+                sessionGuard->abortWithError(QStringLiteral("ERR_GROUP_MISMATCH"), true);
+                return;
+            }
+            if (existing.identityPubKey != peerPubKeyBase64Url) {
+                emit guard->peerRejected(peerDeviceId, QStringLiteral("ERR_IDENTITY_KEY_MISMATCH"));
+                sessionGuard->abortWithError(QStringLiteral("ERR_IDENTITY_KEY_MISMATCH"), true);
+                return;
+            }
+        }
+
+        // 2. Crossed-sockets guard (§4.2.4): conservar solo la sesión donde el Initiator es min(self, peer).
+        if (guard->m_authenticatedSessions.contains(peerDeviceId)) {
+            MeshPeerSession *other = guard->m_authenticatedSessions.value(peerDeviceId);
+            if (other && other != sessionGuard.data()) {
+                const bool newIsCanonical = sessionGuard->isInitiator()
+                    ? (guard->m_deviceId.compare(peerDeviceId, Qt::CaseSensitive) < 0)
+                    : (peerDeviceId.compare(guard->m_deviceId, Qt::CaseSensitive) < 0);
+                const bool otherIsCanonical = other->isInitiator()
+                    ? (guard->m_deviceId.compare(peerDeviceId, Qt::CaseSensitive) < 0)
+                    : (peerDeviceId.compare(guard->m_deviceId, Qt::CaseSensitive) < 0);
+                if (newIsCanonical && !otherIsCanonical) {
+                    emit guard->duplicateSessionClosed(peerDeviceId);
+                    other->abortWithError(QStringLiteral("ERR_DUPLICATE_SESSION_TIEBREAK"), true);
+                } else {
+                    emit guard->duplicateSessionClosed(peerDeviceId);
+                    sessionGuard->abortWithError(QStringLiteral("ERR_DUPLICATE_SESSION_TIEBREAK"), true);
+                    return;
+                }
+            }
+        }
+
+        guard->cancelTieBreakTimer(peerDeviceId);
+        guard->m_authenticatedSessions.insert(peerDeviceId, sessionGuard.data());
+
+        // Registrar / actualizar metadatos del par (identity_pubkey inmutable en ON CONFLICT).
+        MeshPeerInfo pinRecord = existing;
+        pinRecord.deviceId = peerDeviceId;
+        pinRecord.meshGroupId = guard->m_meshGroupId;
+        pinRecord.deviceName = peerDeviceName;
+        pinRecord.deviceType = peerDeviceType;
+        pinRecord.identityPubKey = peerPubKeyBase64Url;
+        pinRecord.lastIp = sessionGuard->peerAddress();
+        pinRecord.lastPort = sessionGuard->peerPort();
+        pinRecord.lastSeenAt = QDateTime::currentDateTimeUtc();
+        pinRecord.supportedCollections = peerCollections;
+        pinRecord.contractVersion = peerContractVersion;
+
+        guard->m_repo->upsertMeshPeer(pinRecord);
+        guard->refreshKnownPeerCount();
+
+        const qint64 lastRecvSeq = existing.deviceId.isEmpty() ? 0 : existing.lastReceivedPeerSeq;
+        const QString lastKnownPeerHlc = existing.deviceId.isEmpty() ? QString() : existing.peerAckHlc;
+
+        auto *devWatcher = new QFutureWatcher<LocalDeviceInfo>(guard.data());
+        connect(devWatcher, &QFutureWatcher<LocalDeviceInfo>::finished, guard.data(),
+                [guard, sessionGuard, devWatcher, lastRecvSeq, lastKnownPeerHlc]() {
+            const LocalDeviceInfo localInfo = devWatcher->result();
+            devWatcher->deleteLater();
+            if (!guard || !sessionGuard || sessionGuard->state() == MeshPeerSession::State::Closed) return;
+            guard->m_currentLocalSeq = qMax<qint64>(0, localInfo.nextLocalSeq - 1);
+            sessionGuard->approvePeerAndStartSync(localInfo, lastRecvSeq, lastKnownPeerHlc);
+        });
+        devWatcher->setFuture(guard->m_repo->fetchLocalDevice());
+    });
+    watcher->setFuture(m_repo->fetchMeshPeerById(peerDeviceId));
+}
+
+void SyncEngine::onSessionSyncCompleted(const MeshPeerSession::SyncSummary &summary) {
+    m_completedPeersThisRun.insert(summary.peerDeviceId);
+    m_batchAppliedTotal += summary.appliedRecords;
+
+    if (m_repo) {
+        m_repo->updatePeerSyncState(summary.peerDeviceId,
+                                    summary.receivedPeerSeq,
+                                    summary.ackedLocalSeq,
+                                    summary.receivedMaxHlc,
+                                    QDateTime::currentDateTimeUtc());
+
+        QPointer<SyncEngine> guard(this);
+        auto *watcher = new QFutureWatcher<LocalDeviceInfo>(this);
+        connect(watcher, &QFutureWatcher<LocalDeviceInfo>::finished, this, [guard, watcher]() {
+            const LocalDeviceInfo info = watcher->result();
+            watcher->deleteLater();
+            if (!guard) return;
+            guard->m_currentLocalSeq = qMax<qint64>(0, info.nextLocalSeq - 1);
+            if (guard->m_discovery) {
+                guard->m_discovery->updatePublishedSeq(guard->m_currentLocalSeq);
+            }
+        });
+        watcher->setFuture(m_repo->fetchLocalDevice());
+    }
+
+    if (summary.appliedRecords > 0) {
+        emit remoteDataApplied(summary.appliedRecords);
+    }
+}
+
+void SyncEngine::onSessionFailed(const QString &peerDeviceId, const QString &errorCode) {
+    if (errorCode == QLatin1String("ERR_DUPLICATE_SESSION_TIEBREAK")) {
+        return; // Desempate esperado, no cuenta como fallo de sincronización.
+    }
+    m_batchHadFailure = true;
+    m_lastFailureMessage = errorCode;
+    if (errorCode.startsWith(QLatin1String("ERR_"))) {
+        emit peerRejected(peerDeviceId, errorCode);
+    }
+}
+
+void SyncEngine::onSessionClosed(MeshPeerSession *session) {
+    if (!session) return;
+    m_allSessions.remove(session);
+    const QString did = session->peerDeviceId();
+    if (!did.isEmpty() && m_authenticatedSessions.value(did) == session) {
+        m_authenticatedSessions.remove(did);
+    }
+    session->deleteLater();
+    updateSyncingFlag();
+}
+
+void SyncEngine::beginSyncRunIfIdle() {
+    if (!m_isSyncing) {
+        m_isSyncing = true;
+        m_batchAppliedTotal = 0;
+        m_batchHadFailure = false;
+        m_lastFailureMessage.clear();
+        m_completedPeersThisRun.clear();
+        emit syncStatusChanged();
+        emit syncStarted();
+    }
+}
+
+void SyncEngine::updateSyncingFlag() {
+    if (m_allSessions.isEmpty() && m_isSyncing) {
+        const bool ok = !m_batchHadFailure || m_batchAppliedTotal > 0;
+        const QString msg = m_batchHadFailure && !ok
+            ? m_lastFailureMessage
+            : QStringLiteral("Synced (%1 applied)").arg(m_batchAppliedTotal);
+        finishSyncRunIfIdle(ok, msg);
+    }
+}
+
+void SyncEngine::finishSyncRunIfIdle(bool success, const QString &message) {
     m_isSyncing = false;
-    m_lastSyncedAt = QDateTime::currentDateTimeUtc();
-    emit lastSyncedAtChanged();
+    if (success) {
+        m_lastSyncedAt = QDateTime::currentDateTimeUtc();
+        emit lastSyncedAtChanged();
+    }
     emit syncStatusChanged();
-    emit syncFinished(true, QStringLiteral("Local mode"));
+    emit syncFinished(success, message);
+}
+
+void SyncEngine::createMeshGroup(const QString &deviceName) {
+    if (!m_repo) return;
+    if (!deviceName.trimmed().isEmpty()) {
+        m_deviceName = deviceName.trimmed();
+        m_repo->updateLocalDeviceName(m_deviceName);
+    }
+    m_groupMasterKey = MeshCrypto::generateGroupMasterKey();
+    const QString gkB64 = MeshCrypto::toBase64UrlNoPad(m_groupMasterKey.data);
+    m_repo->clearMeshPeers().waitForFinished();
+    if (m_keychain && !m_testModeOverride) {
+        m_keychain->writeKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey), gkB64);
+    }
+    activateLoadedCredentials(m_preferredPort, m_enableDiscovery);
+}
+
+bool SyncEngine::joinMeshFromUri(const QString &uri, QString *errorOut) {
+    MeshCrypto::JoinUriParams params;
+    if (!MeshCrypto::parseJoinUri(uri, params, errorOut)) {
+        return false;
+    }
+
+    m_groupMasterKey = std::move(params.groupKey);
+    const QString gkB64 = MeshCrypto::toBase64UrlNoPad(m_groupMasterKey.data);
+    if (m_repo) {
+        m_repo->clearMeshPeers().waitForFinished();
+    }
+    if (m_keychain && !m_testModeOverride) {
+        m_keychain->writeKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey), gkB64);
+    }
+    activateLoadedCredentials(m_preferredPort, m_enableDiscovery);
+
+    if (!params.ip.isEmpty() && params.port > 0) {
+        dialPeerNow(params.ip, params.port, params.deviceId);
+    }
+    return true;
+}
+
+void SyncEngine::leaveMeshGroup() {
+    stopNetworkServices();
+    m_groupMasterKey.cleanse();
+    m_authKey32.cleanse();
+    m_meshGroupId.clear();
+    m_mdnsGroupHint.clear();
+    if (m_repo) {
+        m_repo->updateLocalDeviceMeshGroup(QString());
+        m_repo->clearMeshPeers();
+    }
+    if (m_keychain && !m_testModeOverride) {
+        m_keychain->deleteKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey));
+    }
+    m_knownPeerCount = 0;
+    emit peersChanged();
+    emit meshStateChanged();
+}
+
+QString SyncEngine::generateJoinUri(const QString &preferredIp) const {
+    if (!isLinked()) return QString();
+    const QString ip = preferredIp.trimmed().isEmpty() ? pickBestLanIpv4() : preferredIp.trimmed();
+    return MeshCrypto::buildJoinUri(m_groupMasterKey.data, ip, m_listenPort, m_deviceId, m_deviceName);
+}
+
+void SyncEngine::revokePeer(const QString &deviceId, bool revoked) {
+    const QString normalized = deviceId.trimmed().toLower();
+    if (m_repo) {
+        m_repo->revokeMeshPeer(normalized, revoked);
+    }
+    if (revoked) {
+        cancelTieBreakTimer(normalized);
+        if (auto *session = m_authenticatedSessions.value(normalized)) {
+            session->abortWithError(QStringLiteral("ERR_PEER_REVOKED"), true);
+        }
+    }
+    refreshKnownPeerCount();
+}
+
+void SyncEngine::runTombstoneCompaction() {
+    if (!m_repo) return;
+    m_repo->compactTombstones();
+}
+
+QString SyncEngine::pickBestLanIpv4() {
+    const auto interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : interfaces) {
+        const auto flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp)
+            || !flags.testFlag(QNetworkInterface::IsRunning)
+            || flags.testFlag(QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        for (const QNetworkAddressEntry &entry : iface.addressEntries()) {
+            const QHostAddress ip = entry.ip();
+            if (ip.protocol() == QAbstractSocket::IPv4Protocol && !ip.isLoopback() && !ip.isLinkLocal()) {
+                return ip.toString();
+            }
+        }
+    }
+    return QStringLiteral("127.0.0.1");
 }
