@@ -12,7 +12,9 @@ bool Database::initialize() {
     // 1. Asegurar que el directorio exista y tenga permisos restringidos (0700)
     QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(dataDir);
-    QFile::setPermissions(dataDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    if (!QFile::setPermissions(dataDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)) {
+        qWarning() << "[Database] No se pudieron restringir permisos 0700 en:" << dataDir;
+    }
     QString dbPath = dataDir + "/omado.db";
     
     // 2. Configurar la conexión
@@ -29,7 +31,8 @@ bool Database::initialize() {
     }
 
     // Asegurar permisos estrictos en el archivo SQLite (0600)
-    QFile::setPermissions(dbPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    const QFileDevice::Permissions ownerOnly = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+    QFile::setPermissions(dbPath, ownerOnly);
     
     // 3. Activar WAL mode y constrains de foreign keys
     executeSql("PRAGMA journal_mode=WAL;");
@@ -40,7 +43,16 @@ bool Database::initialize() {
     executeSql("PRAGMA temp_store=MEMORY;");
     
     // 4. Migraciones
-    return applyMigrations();
+    bool ok = applyMigrations();
+
+    // 5. Restringir también permisos 0600 sobre archivos auxiliares -wal y -shm creados al abrir WAL
+    for (const QString &suffix : {QString(), QStringLiteral("-wal"), QStringLiteral("-shm")}) {
+        QString candidate = dbPath + suffix;
+        if (QFile::exists(candidate)) {
+            QFile::setPermissions(candidate, ownerOnly);
+        }
+    }
+    return ok;
 }
 
 bool Database::executeSql(const QString &sql) {

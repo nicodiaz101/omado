@@ -53,8 +53,8 @@ Popup {
     }
 
     function formatDate(year, month, day) {
-        var m = (month + 1).toString().padStart(2, '0')
-        var d = day.toString().padStart(2, '0')
+        const m = String(month + 1).padStart(2, '0')
+        const d = String(day).padStart(2, '0')
         return year + "-" + m + "-" + d
     }
 
@@ -67,7 +67,8 @@ Popup {
             Layout.fillWidth: true
 
             Item {
-                width: 24; height: 24
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
                 Text { anchors.centerIn: parent; text: "‹"; color: Theme.foreground; font.pixelSize: 18 }
                 MouseArea {
                     anchors.fill: parent
@@ -90,7 +91,8 @@ Popup {
             }
 
             Item {
-                width: 24; height: 24
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
                 Text { anchors.centerIn: parent; text: "›"; color: Theme.foreground; font.pixelSize: 18 }
                 MouseArea {
                     anchors.fill: parent
@@ -194,7 +196,7 @@ Popup {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 24
+                Layout.preferredHeight: 24
                 radius: 4
                 color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.06)
                 Text { anchors.centerIn: parent; text: qsTr("Today"); color: Theme.foreground; font.family: "iA Writer Mono"; font.pixelSize: 11 }
@@ -210,7 +212,7 @@ Popup {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 24
+                Layout.preferredHeight: 24
                 radius: 4
                 color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.06)
                 Text { anchors.centerIn: parent; text: qsTr("Tomorrow"); color: Theme.foreground; font.family: "iA Writer Mono"; font.pixelSize: 11 }
@@ -227,7 +229,7 @@ Popup {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 24
+                Layout.preferredHeight: 24
                 radius: 4
                 color: Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.08)
                 Text { anchors.centerIn: parent; text: qsTr("Remove"); color: Theme.error; font.family: "iA Writer Mono"; font.pixelSize: 11 }

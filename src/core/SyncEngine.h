@@ -47,5 +47,6 @@ private:
 
     bool             m_isSyncing = false;
     bool             m_pendingSync = false;
+    bool             m_wasAuthenticated = false;
     QDateTime        m_lastSyncedAt;
 };

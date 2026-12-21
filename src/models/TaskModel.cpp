@@ -13,6 +13,11 @@
 #include <QGuiApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QPointer>
 #include <QLocalSocket>
 #include <QProcess>
 #include <QRegularExpression>
@@ -609,11 +614,24 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
         }
     }
     
-    m_repo->createTask(t);
-    notifyDBusChange(t.listId, t.isMyDay || t.dueDate == QDate::currentDate() || (t.reminderAt.isValid() && t.reminderAt.date() == QDate::currentDate()));
-    if (m_sync) {
-        m_sync->scheduleSync(300);
-    }
+    auto createFuture = m_repo->createTask(t);
+    auto *watcher = new QFutureWatcher<Task>(this);
+    QPointer<TaskModel> guard(this);
+    const QString listId = t.listId;
+    const bool isToday = t.isMyDay || t.dueDate == QDate::currentDate() || (t.reminderAt.isValid() && t.reminderAt.date() == QDate::currentDate());
+    connect(watcher, &QFutureWatcher<Task>::finished, this, [guard, watcher, listId, isToday]() {
+        Task created = watcher->result();
+        watcher->deleteLater();
+        if (!guard) return;
+        if (!created.id.isEmpty()) {
+            guard->notifyDBusChange(listId, isToday);
+            if (guard->m_sync) {
+                guard->m_sync->scheduleSync(300);
+            }
+        }
+        emit guard->taskPersisted(created.id);
+    });
+    watcher->setFuture(createFuture);
 }
 
 void TaskModel::toggleTaskCompletion(int row) {
@@ -852,11 +870,9 @@ void TaskModel::updateTaskBodyById(const QString &taskId, const QString &body) {
 void TaskModel::updateTaskDueDate(int row, const QString &dueDate) {
     int actIdx = actualIndex(row);
     if (actIdx < 0 || actIdx >= m_tasks.count() || !m_repo) return;
-    if (dueDate.isEmpty()) {
-        m_tasks[actIdx].dueDate = QDate();
-    } else {
-        m_tasks[actIdx].dueDate = QDate::fromString(dueDate, Qt::ISODate);
-    }
+    const QDate newDate = dueDate.isEmpty() ? QDate() : QDate::fromString(dueDate, Qt::ISODate);
+    if (m_tasks[actIdx].dueDate == newDate) return;
+    m_tasks[actIdx].dueDate = newDate;
 
     if (m_sortByDueDate) {
         QString selId;
@@ -892,11 +908,9 @@ void TaskModel::updateTaskDueDate(int row, const QString &dueDate) {
 void TaskModel::updateTaskReminder(int row, const QString &reminderAt) {
     int actIdx = actualIndex(row);
     if (actIdx < 0 || actIdx >= m_tasks.count() || !m_repo) return;
-    if (reminderAt.isEmpty()) {
-        m_tasks[actIdx].reminderAt = QDateTime();
-    } else {
-        m_tasks[actIdx].reminderAt = parseDateTimeLocal(reminderAt);
-    }
+    const QDateTime newReminder = reminderAt.isEmpty() ? QDateTime() : parseDateTimeLocal(reminderAt);
+    if (m_tasks[actIdx].reminderAt == newReminder) return;
+    m_tasks[actIdx].reminderAt = newReminder;
     m_tasks[actIdx].reminded = false;
 
     if (m_sortByDueDate) {
@@ -1061,14 +1075,21 @@ bool TaskModel::configureHyprlandShortcut(const QString &shortcut) {
         return false;
     }
     QString configPath = QDir::homePath() + QStringLiteral("/.config/hypr/bindings.lua");
-    QFile file(configPath);
-    if (!file.exists()) {
+    QFile readFile(configPath);
+    if (!readFile.exists()) {
         return false;
     }
-    if (!file.open(QIODevice::ReadWrite | QIODevice::Text)) {
+    if (!readFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
         return false;
     }
-    QString content = QString::fromUtf8(file.readAll());
+    QString content = QString::fromUtf8(readFile.readAll());
+    readFile.close();
+
+    QString backupPath = configPath + QStringLiteral(".omado.bak");
+    if (!QFile::exists(backupPath)) {
+        QFile::copy(configPath, backupPath);
+    }
+
     QRegularExpression re(QStringLiteral("(?:-- OmaDo Quick Add global shortcut\\n)?o\\.bind\\([^\\n]*omado(?:\\s+quick(?:\\s+add)?|\\s+--quick-add)[^\\n]*\\)\\n?"));
     QString newBinding = QStringLiteral("o.bind(\"%1\", \"OmaDo Quick Add\", { launch = \"omado quick add\" })\n").arg(combo);
 
@@ -1081,10 +1102,18 @@ bool TaskModel::configureHyprlandShortcut(const QString &shortcut) {
         content += QStringLiteral("\n-- OmaDo Quick Add global shortcut\n") + newBinding;
     }
 
-    file.resize(0);
-    QTextStream out(&file);
-    out << content;
-    file.close();
+    QSaveFile saveFile(configPath);
+    saveFile.setDirectWriteFallback(false);
+    if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        qWarning() << "[TaskModel] No se pudo abrir QSaveFile para bindings.lua:" << saveFile.errorString();
+        return false;
+    }
+    QByteArray encoded = content.toUtf8();
+    if (saveFile.write(encoded) != encoded.size() || !saveFile.commit()) {
+        qWarning() << "[TaskModel] Falló escritura atómica de bindings.lua:" << saveFile.errorString();
+        saveFile.cancelWriting();
+        return false;
+    }
 
     if (qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE")) {
         sendHyprlandReloadIpc();
@@ -1122,4 +1151,75 @@ void TaskModel::copyToClipboard(const QString &text) {
     if (cb) {
         cb->setText(text);
     }
+}
+
+namespace {
+bool isSafeHttpUrl(const QUrl &url) {
+    if (!url.isValid()) return false;
+    const QString scheme = url.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return false;
+    if (url.host().trimmed().isEmpty()) return false;
+    return true;
+}
+
+QString trimTrailingUrlPunctuation(QString candidate) {
+    while (!candidate.isEmpty()) {
+        const QChar last = candidate.back();
+        if (last == QLatin1Char('.') || last == QLatin1Char(',') || last == QLatin1Char(';') ||
+            last == QLatin1Char(':') || last == QLatin1Char('!') || last == QLatin1Char('?') ||
+            last == QLatin1Char('"') || last == QLatin1Char('\'') || last == QLatin1Char('>')) {
+            candidate.chop(1);
+            continue;
+        }
+        if (last == QLatin1Char(')')) {
+            if (candidate.count(QLatin1Char(')')) > candidate.count(QLatin1Char('('))) {
+                candidate.chop(1);
+                continue;
+            }
+        }
+        if (last == QLatin1Char(']')) {
+            if (candidate.count(QLatin1Char(']')) > candidate.count(QLatin1Char('['))) {
+                candidate.chop(1);
+                continue;
+            }
+        }
+        break;
+    }
+    return candidate;
+}
+} // namespace
+
+QStringList TaskModel::extractSafeUrls(const QString &text) const {
+    static const QRegularExpression kUrlRe(QStringLiteral(R"(https?://[^\s<>"'\x00-\x1f\x7f]+)"));
+    QStringList urls;
+    auto it = kUrlRe.globalMatch(text);
+    while (it.hasNext()) {
+        const auto match = it.next();
+        QString cleaned = trimTrailingUrlPunctuation(match.captured(0));
+        QUrl url(cleaned, QUrl::StrictMode);
+        if (!url.isValid()) {
+            url = QUrl::fromUserInput(cleaned);
+        }
+        if (isSafeHttpUrl(url)) {
+            const QString normalized = url.toString(QUrl::FullyEncoded);
+            if (!urls.contains(normalized)) {
+                urls.append(cleaned);
+            }
+        }
+    }
+    return urls;
+}
+
+bool TaskModel::openExternalUrl(const QString &rawUrl) const {
+    QString cleaned = trimTrailingUrlPunctuation(rawUrl.trimmed());
+    static const QRegularExpression kCtrlRe(QStringLiteral("[\\x00-\\x1f\\x7f]"));
+    if (cleaned.isEmpty() || kCtrlRe.match(cleaned).hasMatch()) {
+        return false;
+    }
+    QUrl url(cleaned);
+    if (!isSafeHttpUrl(url)) {
+        qWarning() << "[TaskModel] Rechazando URL externa no segura:" << cleaned;
+        return false;
+    }
+    return QDesktopServices::openUrl(url);
 }

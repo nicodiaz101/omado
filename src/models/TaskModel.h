@@ -95,6 +95,8 @@ public:
     Q_INVOKABLE bool isHyprlandShortcutConfigured() const;
     Q_INVOKABLE QString configuredHyprlandShortcut() const;
     Q_INVOKABLE void copyToClipboard(const QString &text);
+    Q_INVOKABLE QStringList extractSafeUrls(const QString &text) const;
+    Q_INVOKABLE bool openExternalUrl(const QString &rawUrl) const;
     
 signals:
     void currentListIdChanged();
@@ -105,6 +107,7 @@ signals:
     void overdueSuggestionsChanged();
     void hideCompletedChanged();
     void sortByDueDateChanged();
+    void taskPersisted(const QString &taskId);
 
 private:
     LocalRepository *m_repo = nullptr;

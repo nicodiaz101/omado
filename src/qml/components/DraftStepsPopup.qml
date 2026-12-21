@@ -78,6 +78,7 @@ Popup {
                     Text {
                         Layout.fillWidth: true
                         text: modelData
+                        textFormat: Text.PlainText
                         color: Theme.foreground
                         font.family: "iA Writer Mono"
                         font.pixelSize: 12

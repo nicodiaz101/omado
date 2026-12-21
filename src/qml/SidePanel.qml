@@ -5,6 +5,7 @@ import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
 import OmaDo.Auth 1.0
 import OmaDo.Sync 1.0
+import OmaDo.Updater 1.0
 import "components"
 
 Rectangle {
@@ -15,6 +16,7 @@ Rectangle {
     property string inlineRenameId: ""
     signal requestMsLogin()
     signal requestDeprecationInfo()
+    signal requestUpdates()
 
     ColumnLayout {
         anchors.fill: parent
@@ -132,7 +134,7 @@ Rectangle {
 
                         onClicked: (mouse) => {
                             if (mouse.button === Qt.RightButton) {
-                                var globalP = mapToItem(Overlay.overlay, mouse.x, mouse.y)
+                                const globalP = mapToItem(Overlay.overlay, mouse.x, mouse.y)
                                 listContextMenu.openAt(model.id, model.name !== "" ? model.name : model.displayName, model.icon, globalP)
                             } else {
                                 TaskModel.currentListId = model.id
@@ -154,14 +156,15 @@ Rectangle {
 
                         // UNIFIED ICON: Either emoji or default 3-stripes list icon
                         Item {
-                            width: 16
-                            height: 16
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
                             Layout.alignment: Qt.AlignVCenter
 
                             Text {
                                 anchors.centerIn: parent
                                 visible: model.icon !== ""
                                 text: model.icon
+                                textFormat: Text.PlainText
                                 font.pixelSize: 14
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
@@ -189,6 +192,7 @@ Rectangle {
                             Layout.fillWidth: true
                             visible: root.inlineRenameId !== model.id
                             text: model.name !== "" ? model.name : (model.icon !== "" ? model.icon : model.displayName)
+                            textFormat: Text.PlainText
                             color: TaskModel.currentListId === model.id ? Theme.accent : Theme.foreground
                             font.family: "iA Writer Mono"
                             font.pixelSize: 13
@@ -244,8 +248,8 @@ Rectangle {
                         // Delete list button (hover)
                         Item {
                             z: 2
-                            width: 24
-                            height: 24
+                            Layout.preferredWidth: 24
+                            Layout.preferredHeight: 24
                             visible: (mouseAreaList.containsMouse || mouseAreaTrash.containsMouse) && root.inlineRenameId !== model.id
 
                             AppIcon {
@@ -340,8 +344,8 @@ Rectangle {
 
                 // Indicator dot (Green when connected, Accent when authenticating)
                 Rectangle {
-                    width: 8
-                    height: 8
+                    Layout.preferredWidth: 8
+                    Layout.preferredHeight: 8
                     radius: 4
                     color: AuthManager.isAuthenticated ? "#4CAF50" : (AuthManager.isAuthenticating ? Theme.accent : "transparent")
                     visible: AuthManager.isAuthenticated || AuthManager.isAuthenticating
@@ -359,6 +363,7 @@ Rectangle {
                         }
                         return qsTr("Log in on MS To Do")
                     }
+                    textFormat: Text.PlainText
                     color: AuthManager.isAuthenticated ? Theme.foreground : Theme.accent
                     opacity: AuthManager.isAuthenticated ? 0.8 : 1.0
                     font.family: "iA Writer Mono"
@@ -369,8 +374,8 @@ Rectangle {
 
                 // Sync button when authenticated
                 Item {
-                    width: 20
-                    height: 20
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
                     visible: AuthManager.isAuthenticated
 
                     AppIcon {
@@ -450,6 +455,7 @@ Rectangle {
                         Text {
                             Layout.fillWidth: true
                             text: AuthManager.userEmail !== "" ? AuthManager.userEmail : (AuthManager.userName !== "" ? AuthManager.userName : qsTr("Connected"))
+                            textFormat: Text.PlainText
                             color: Theme.foreground
                             font.family: "iA Writer Mono"
                             font.pixelSize: 12
@@ -506,6 +512,51 @@ Rectangle {
                             onClicked: {
                                 userMenu.close()
                                 SyncEngine.syncNow()
+                            }
+                        }
+                    }
+
+                    // Check for updates action
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        radius: 6
+                        color: mouseAreaMenuUpdates.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            spacing: 8
+
+                            AppIcon {
+                                name: "arrow-down-up"
+                                size: 13
+                                color: Updater.updateAvailable ? Theme.accent : Theme.foreground
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: Updater.updateAvailable
+                                      ? qsTr("Update to v%1").arg(Updater.latestVersion)
+                                      : qsTr("Check for updates")
+                                textFormat: Text.PlainText
+                                color: Updater.updateAvailable ? Theme.accent : Theme.foreground
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        MouseArea {
+                            id: mouseAreaMenuUpdates
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                userMenu.close()
+                                root.requestUpdates()
+                                Updater.checkForUpdates(true)
                             }
                         }
                     }

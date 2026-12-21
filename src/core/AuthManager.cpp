@@ -25,16 +25,20 @@ AuthManager::AuthManager(KeychainStore *keychain, QObject *parent)
     QString envId = QProcessEnvironment::systemEnvironment().value("OMADO_CLIENT_ID");
     m_clientId = !envId.trimmed().isEmpty() ? envId.trimmed() : QString::fromLatin1(kDefaultClientId);
 
-    checkSavedCredentials([this](bool success) {
+    QPointer<AuthManager> guard(this);
+    checkSavedCredentials([guard](bool success) {
+        if (!guard) return;
         if (!success) {
             // Si las credenciales fallan al iniciar (p.ej. keyring no desbloqueado en inicio del sistema),
             // reintentar cada 5s hasta 6 veces (30 segundos).
-            auto *retryTimer = new QTimer(this);
+            auto *retryTimer = new QTimer(guard);
             retryTimer->setInterval(5000);
             auto attemptCount = std::make_shared<int>(0);
-            connect(retryTimer, &QTimer::timeout, this, [this, retryTimer, attemptCount]() {
+            connect(retryTimer, &QTimer::timeout, guard, [guard, retryTimer, attemptCount]() {
+                if (!guard) return;
                 (*attemptCount)++;
-                checkSavedCredentials([this, retryTimer, attemptCount](bool ok) {
+                guard->checkSavedCredentials([guard, retryTimer, attemptCount](bool ok) {
+                    if (!guard) return;
                     if (ok || *attemptCount >= 6) {
                         retryTimer->stop();
                         retryTimer->deleteLater();
@@ -485,10 +489,12 @@ void AuthManager::refreshAccessToken(std::function<void(bool success)> callback)
         m_refreshWaiters.append(callback);
     }
 
-    auto notifyWaiters = [this](bool success) {
-        m_isRefreshingToken = false;
-        auto waiters = m_refreshWaiters;
-        m_refreshWaiters.clear();
+    QPointer<AuthManager> guard(this);
+    auto notifyWaiters = [guard](bool success) {
+        if (!guard) return;
+        guard->m_isRefreshingToken = false;
+        auto waiters = guard->m_refreshWaiters;
+        guard->m_refreshWaiters.clear();
         for (const auto &cb : waiters) {
             if (cb) cb(success);
         }
@@ -503,7 +509,6 @@ void AuthManager::refreshAccessToken(std::function<void(bool success)> callback)
     body.addQueryItem("grant_type", "refresh_token");
     body.addQueryItem("refresh_token", m_refreshToken);
 
-    QPointer<AuthManager> guard(this);
     QNetworkReply *reply = networkAccessManager()->post(req, body.toString(QUrl::FullyEncoded).toUtf8());
     connect(reply, &QNetworkReply::finished, this, [guard, reply, notifyWaiters]() {
         reply->deleteLater();
@@ -563,13 +568,15 @@ void AuthManager::refreshAccessToken(std::function<void(bool success)> callback)
 }
 
 void AuthManager::ensureValidToken(std::function<void(const QString &accessToken, bool success)> callback) {
+    QPointer<AuthManager> guard(this);
     if (!m_isAuthenticated) {
-        checkSavedCredentials([this, callback](bool restored) {
+        checkSavedCredentials([guard, callback](bool restored) {
+            if (!guard) return;
             if (!restored) {
                 if (callback) callback(QString(), false);
                 return;
             }
-            ensureValidToken(callback);
+            guard->ensureValidToken(callback);
         });
         return;
     }
@@ -579,9 +586,10 @@ void AuthManager::ensureValidToken(std::function<void(const QString &accessToken
         return;
     }
 
-    refreshAccessToken([this, callback](bool ok) {
-        if (ok && !m_accessToken.isEmpty()) {
-            if (callback) callback(m_accessToken, true);
+    refreshAccessToken([guard, callback](bool ok) {
+        if (!guard) return;
+        if (ok && !guard->m_accessToken.isEmpty()) {
+            if (callback) callback(guard->m_accessToken, true);
         } else {
             if (callback) callback(QString(), false);
         }

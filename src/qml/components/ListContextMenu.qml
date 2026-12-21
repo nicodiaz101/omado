@@ -59,6 +59,7 @@ Popup {
 
                 Text {
                     text: root.targetListIcon !== "" ? root.targetListIcon : "☺"
+                    textFormat: Text.PlainText
                     font.pixelSize: 14
                     color: mouseAreaIcon.containsMouse ? Theme.accent : Theme.foreground
                     Layout.alignment: Qt.AlignVCenter

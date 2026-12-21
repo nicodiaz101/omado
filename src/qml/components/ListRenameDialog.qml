@@ -59,8 +59,8 @@ Popup {
             }
 
             Rectangle {
-                width: 22
-                height: 22
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 22
                 radius: 4
                 color: mouseAreaClose.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.1) : "transparent"
 

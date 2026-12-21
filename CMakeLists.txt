@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(omado VERSION 2.0.2 LANGUAGES CXX)
+project(omado VERSION 2.0.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +9,7 @@ set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Network Sql DBus Concurrent)
 find_package(Qt6Keychain REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 if(COMMAND qt_policy)
     qt_policy(SET QTP0001 OLD)
@@ -31,6 +32,7 @@ add_library(omado_lib STATIC
     src/core/TaskInputParser.cpp
     src/core/Translator.cpp
     src/core/CliRunner.cpp
+    src/core/UpdateService.cpp
 )
 
 qt_add_resources(omado_lib "omado_i18n"
@@ -99,6 +101,7 @@ endif()
 target_link_libraries(omado_lib PUBLIC
     Qt6::Core Qt6::Gui Qt6::Quick Qt6::Network Qt6::Sql Qt6::DBus Qt6::Concurrent
     Qt6Keychain::Qt6Keychain
+    OpenSSL::Crypto
 )
 
 qt_add_executable(omado src/main.cpp)
@@ -128,6 +131,7 @@ qt_add_qml_module(omado
         src/qml/components/ShortcutHelpOverlay.qml
         src/qml/components/QuickAddGuideDialog.qml
         src/qml/components/MsToDoDeprecationDialog.qml
+        src/qml/components/UpdateDialog.qml
     RESOURCES
         fonts/iAWriterMono-Regular.ttf
         fonts/iAWriterMono-Bold.ttf
@@ -161,7 +165,7 @@ install(FILES icons/omado.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor
 install(FILES omado.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES systemd/omado.service DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/user OPTIONAL)
 install(FILES systemd/50-omado.preset DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/user-preset OPTIONAL)
-install(FILES io.omarchy.OmaDo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/interfaces OPTIONAL)
+install(FILES dbus/io.omarchy.OmaDo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/interfaces OPTIONAL)
 install(FILES dbus/io.omarchy.OmaDo.service DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services OPTIONAL)
 
 option(BUILD_TESTING "Build the testing tree." ON)

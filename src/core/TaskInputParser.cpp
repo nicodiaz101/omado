@@ -330,13 +330,34 @@ QString TaskInputParser::cleanTitle(const QString &original, const QList<MatchSp
         }
     }
 
-    // Ordenar de mayor a menor índice para borrar sin desfasar posiciones
+    // Ordenar ascendente y fusionar spans solapados/adyacentes para no corromper caracteres del título
     std::sort(sortedSpans.begin(), sortedSpans.end(), [](const MatchSpan &a, const MatchSpan &b) {
-        return a.start > b.start;
+        if (a.start != b.start) return a.start < b.start;
+        return a.length > b.length;
     });
 
-    QString cleaned = original;
+    QList<MatchSpan> mergedSpans;
     for (const MatchSpan &s : sortedSpans) {
+        if (mergedSpans.isEmpty()) {
+            mergedSpans.append(s);
+            continue;
+        }
+        MatchSpan &last = mergedSpans.last();
+        int lastEnd = last.start + last.length;
+        int curEnd = s.start + s.length;
+        if (s.start <= lastEnd) {
+            if (curEnd > lastEnd) {
+                last.length = curEnd - last.start;
+            }
+        } else {
+            mergedSpans.append(s);
+        }
+    }
+
+    // Remover de mayor a menor índice para no desfasar posiciones
+    QString cleaned = original;
+    for (int i = mergedSpans.size() - 1; i >= 0; --i) {
+        const MatchSpan &s = mergedSpans.at(i);
         if (s.start >= 0 && s.start + s.length <= cleaned.length()) {
             cleaned.remove(s.start, s.length);
         }

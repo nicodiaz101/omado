@@ -65,6 +65,10 @@ private slots:
         QStringList syncArgs = {"sync"};
         QCOMPARE(CliRunner::run(syncArgs, m_repo), 0);
 
+        // 9. omado update --status / --check (modo test sin red)
+        QCOMPARE(CliRunner::run({"update", "--status", "--json"}, m_repo), 0);
+        QCOMPARE(CliRunner::run({"update", "--check", "--json"}, m_repo), 0);
+
         // Limpieza
         m_repo->deleteTask(taskId).result();
     }

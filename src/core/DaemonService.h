@@ -10,6 +10,7 @@
 #include "models/Task.h"
 
 class LocalRepository;
+class UpdateService;
 
 class DaemonService : public QObject, protected QDBusContext {
     Q_OBJECT
@@ -20,6 +21,7 @@ public:
     explicit DaemonService(LocalRepository *repo, const QDBusConnection &connection, QObject *parent = nullptr);
 
     bool registerService();
+    void setUpdateService(UpdateService *updateService);
 
 public slots:
     Q_SCRIPTABLE QList<OmaDoListEntry> GetLists();
@@ -37,18 +39,24 @@ public slots:
     Q_SCRIPTABLE QString GetOverdueTasks();
     Q_SCRIPTABLE bool RescheduleTaskForMyDay(const QString &taskId);
     Q_SCRIPTABLE bool SnoozeTask(const QString &taskId, int minutes = 15);
+    Q_SCRIPTABLE QString GetUpdateStatus();
+    Q_SCRIPTABLE void CheckForUpdates();
 
 signals:
     Q_SCRIPTABLE void TasksChanged(const QString &listId);
     Q_SCRIPTABLE void TodayTasksChanged();
     Q_SCRIPTABLE void SyncStarted();
     Q_SCRIPTABLE void SyncFinished(bool success, const QString &message);
+    Q_SCRIPTABLE void UpdateStateChanged();
+    void LocalDataChanged();
     void SyncRequested();
     void SyncScheduled(int delayMs);
     void AuthChangedRequested();
 
 private:
     LocalRepository *m_repository;
+    UpdateService   *m_updateService = nullptr;
     QDBusConnection  m_connection;
     QElapsedTimer    m_syncRateLimiter;
+    QElapsedTimer    m_updateCheckRateLimiter;
 };

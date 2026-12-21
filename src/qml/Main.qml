@@ -5,6 +5,7 @@ import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
 import OmaDo.Sync 1.0
 import OmaDo.Auth 1.0
+import OmaDo.Updater 1.0
 import "components"
 
 ApplicationWindow {
@@ -36,6 +37,10 @@ ApplicationWindow {
         mode: "login"
     }
 
+    UpdateDialog {
+        id: updateDialog
+    }
+
     Component.onCompleted: {
         if (AuthManager.shouldShowMsToDoDeprecationNotice) {
             msDeprecationStartupDialog.open()
@@ -56,6 +61,7 @@ ApplicationWindow {
                 Layout.preferredWidth: 240
                 onRequestMsLogin: msLoginDialog.open()
                 onRequestDeprecationInfo: msDeprecationStartupDialog.open()
+                onRequestUpdates: updateDialog.open()
             }
 
             Rectangle {
@@ -76,12 +82,13 @@ ApplicationWindow {
 
     function isTextEntryFocused() {
         if (helpOverlay.visible || quickAddGuideDialog.visible ||
-            msDeprecationStartupDialog.visible || msLoginDialog.visible) {
+            msDeprecationStartupDialog.visible || msLoginDialog.visible ||
+            updateDialog.visible) {
             return true
         }
         if (!window.activeFocusItem) return false
-        return (window.activeFocusItem.cursorPosition !== undefined) ||
-               (window.activeFocusItem.echoMode !== undefined)
+        return (window.activeFocusItem instanceof TextInput) ||
+               (window.activeFocusItem instanceof TextEdit)
     }
 
     // Keyboard Shortcuts for full productivity
@@ -122,6 +129,10 @@ ApplicationWindow {
             }
             if (msDeprecationStartupDialog.visible) {
                 msDeprecationStartupDialog.close()
+                return
+            }
+            if (updateDialog.visible) {
+                updateDialog.close()
                 return
             }
             if (TaskModel.selectedIndex >= 0) {

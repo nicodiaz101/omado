@@ -27,6 +27,12 @@ omado_tests
 *.pkg.tar.zst
 pkg/
 src/omado/
+pkgbuild/
+omado/
+
+# Release signing keys
+*.key
+omado-release.key
 
 # Notes
 OmaDo y Omarchy 4.5.md

@@ -17,6 +17,7 @@ set(TEST_TARGETS
     tst_TaskInputParser
     tst_Translator
     tst_CliRunner
+    tst_UpdateService
 )
 
 foreach(test_name ${TEST_TARGETS})

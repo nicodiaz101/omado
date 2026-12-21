@@ -4,6 +4,7 @@ post_install() {
 
 post_upgrade() {
     systemctl --global enable omado.service 2>/dev/null || true
+    echo "==> OmaDo upgraded. Restart your user daemon if running: systemctl --user restart omado.service"
 }
 
 pre_remove() {

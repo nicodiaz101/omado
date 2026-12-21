@@ -57,7 +57,7 @@ Popup {
         if (dayPreset === "tomorrow") {
             d.setDate(d.getDate() + 1)
         } else if (dayPreset === "custom" && root.customDateIso !== "") {
-            var parts = root.customDateIso.split('-')
+            const parts = root.customDateIso.split('-')
             if (parts.length === 3) {
                 d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]))
             }
@@ -90,7 +90,7 @@ Popup {
 
             // Preset 1: Later today / Tonight / Tomorrow Afternoon
             Rectangle {
-                Layout.fillWidth: true; height: 26; radius: 4
+                Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 4
                 color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.05)
                 
                 Text {
@@ -124,7 +124,7 @@ Popup {
 
             // Preset 2: Tomorrow morning (09:00)
             Rectangle {
-                Layout.fillWidth: true; height: 26; radius: 4
+                Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 4
                 color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.05)
                 
                 Text {
@@ -147,7 +147,7 @@ Popup {
             }
         }
 
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border; opacity: 0.5 }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border; opacity: 0.5 }
 
         // Day Selector (Today / Tomorrow / Pick date...)
         RowLayout {
@@ -156,7 +156,7 @@ Popup {
 
             // Today button
             Rectangle {
-                height: 26; Layout.fillWidth: true; radius: 4
+                Layout.preferredHeight: 26; Layout.fillWidth: true; radius: 4
                 color: root.selectedDayPreset === "today" ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.2) : Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.05)
                 border.color: root.selectedDayPreset === "today" ? Theme.accent : "transparent"
                 Text { anchors.centerIn: parent; text: qsTr("Today"); color: root.selectedDayPreset === "today" ? Theme.accent : Theme.foreground; font.family: "iA Writer Mono"; font.pixelSize: 11 }
@@ -170,7 +170,7 @@ Popup {
 
             // Tomorrow button
             Rectangle {
-                height: 26; Layout.fillWidth: true; radius: 4
+                Layout.preferredHeight: 26; Layout.fillWidth: true; radius: 4
                 color: root.selectedDayPreset === "tomorrow" ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.2) : Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.05)
                 border.color: root.selectedDayPreset === "tomorrow" ? Theme.accent : "transparent"
                 Text { anchors.centerIn: parent; text: qsTr("Tomorrow"); color: root.selectedDayPreset === "tomorrow" ? Theme.accent : Theme.foreground; font.family: "iA Writer Mono"; font.pixelSize: 11 }
@@ -185,7 +185,7 @@ Popup {
             // Pick Date Calendar button
             Rectangle {
                 id: pickDateBtn
-                height: 26; Layout.fillWidth: true; radius: 4
+                Layout.preferredHeight: 26; Layout.fillWidth: true; radius: 4
                 color: root.selectedDayPreset === "custom" ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.2) : Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.05)
                 border.color: root.selectedDayPreset === "custom" ? Theme.accent : "transparent"
                 
@@ -234,7 +234,7 @@ Popup {
 
             // Hour Input Box
             Rectangle {
-                width: 58; height: 34
+                Layout.preferredWidth: 58; Layout.preferredHeight: 34
                 radius: 4
                 color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.05)
                 border.color: hourInput.activeFocus ? Theme.accent : Theme.border
@@ -303,7 +303,7 @@ Popup {
 
             // Minute Input Box (Any minute 00-59)
             Rectangle {
-                width: 58; height: 34
+                Layout.preferredWidth: 58; Layout.preferredHeight: 34
                 radius: 4
                 color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.05)
                 border.color: minuteInput.activeFocus ? Theme.accent : Theme.border
@@ -369,7 +369,7 @@ Popup {
             spacing: 8
 
             Rectangle {
-                Layout.fillWidth: true; height: 26; radius: 4
+                Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 4
                 color: Qt.rgba(Theme.error.r, Theme.error.g, Theme.error.b, 0.08)
                 Text { anchors.centerIn: parent; text: qsTr("Remove"); color: Theme.error; font.family: "iA Writer Mono"; font.pixelSize: 11 }
                 MouseArea {
@@ -379,7 +379,7 @@ Popup {
             }
 
             Rectangle {
-                Layout.fillWidth: true; height: 26; radius: 4
+                Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 4
                 color: Theme.accent
                 Text { anchors.centerIn: parent; text: qsTr("Save"); color: Theme.background; font.family: "iA Writer Mono"; font.pixelSize: 11; font.bold: true }
                 MouseArea {

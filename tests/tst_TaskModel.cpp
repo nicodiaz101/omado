@@ -323,6 +323,42 @@ private slots:
 
         m_repo->deleteList(list.id).result();
     }
+
+    void testExtractSafeUrlsAndOpenExternalUrl() {
+        TaskModel model(m_repo);
+        const QStringList urls = model.extractSafeUrls(
+            QStringLiteral("Docs (https://example.com/path). Also http://omarchy.org/wiki, file:///etc/passwd javascript:alert(1)"));
+        QCOMPARE(urls.size(), 2);
+        QCOMPARE(urls.at(0), QStringLiteral("https://example.com/path"));
+        QCOMPARE(urls.at(1), QStringLiteral("http://omarchy.org/wiki"));
+
+        QCOMPARE(model.openExternalUrl(QStringLiteral("file:///etc/passwd")), false);
+        QCOMPARE(model.openExternalUrl(QStringLiteral("javascript:alert(1)")), false);
+        QCOMPARE(model.openExternalUrl(QStringLiteral("https://")), false);
+    }
+
+    void testTaskPersistedSignalTiming() {
+        TaskList list = m_repo->createList("Lista TaskPersisted").result();
+        TaskModel model(m_repo);
+        model.setCurrentListId(list.id);
+        QTRY_COMPARE(model.rowCount(), 0);
+
+        bool existedAtSignalTime = false;
+        QString persistedId;
+        connect(&model, &TaskModel::taskPersisted, this, [&](const QString &taskId) {
+            persistedId = taskId;
+            Task fetched = m_repo->fetchTaskById(taskId).result();
+            existedAtSignalTime = (fetched.id == taskId);
+        });
+
+        QSignalSpy spy(&model, &TaskModel::taskPersisted);
+        model.addTask("Tarea con persistencia verificada");
+        QTRY_COMPARE(spy.count(), 1);
+        QVERIFY(!persistedId.isEmpty());
+        QVERIFY(existedAtSignalTime);
+
+        m_repo->deleteList(list.id).result();
+    }
 };
 
 QTEST_MAIN(tst_TaskModel)

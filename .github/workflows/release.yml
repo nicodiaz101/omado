@@ -1,0 +1,155 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g. 2.0.3, without leading v)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-x86_64:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    env:
+      WORK_DIR: /github/workspace
+    steps:
+      - name: Install build and runtime dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel cmake ninja git openssl dbus \
+            qt6-base qt6-declarative qt6-svg qtkeychain-qt6
+
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW_VER="$INPUT_VERSION"
+          else
+            RAW_VER="${REF_NAME#v}"
+          fi
+          if ! [[ "$RAW_VER" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid SemVer version: $RAW_VER"
+            exit 1
+          fi
+          echo "version=$RAW_VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$RAW_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Configure and build (Release + tests)
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DBUILD_TESTING=ON
+          cmake --build build
+
+      - name: Run unit tests
+        run: |
+          mkdir -p /tmp/omado-ci-home
+          env HOME=/tmp/omado-ci-home dbus-run-session -- \
+            env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+
+      - name: Package user-local tarball
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist dist-root
+          DESTDIR="$PWD/dist-root" cmake --install build --prefix /usr
+          rm -f dist-root/usr/share/applications/omado-daemon.desktop
+          tar -czf "dist/omado-v${VER}-linux-x86_64.tar.gz" -C dist-root usr
+
+      - name: Package Arch Linux .pkg.tar.zst
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          useradd -m -s /bin/bash builder || true
+          mkdir -p /tmp/omado-pkgbuild
+          cp -r dist-root /tmp/omado-pkgbuild/dist-root
+          cp omado.install /tmp/omado-pkgbuild/omado.install
+          cat > /tmp/omado-pkgbuild/PKGBUILD <<EOF
+          pkgname=omado
+          pkgver=${VER}
+          pkgrel=1
+          pkgdesc="Ultra-lightweight native task manager for Omarchy"
+          arch=('x86_64')
+          url="https://github.com/nicodiaz101/omado"
+          license=('GPL-3.0-or-later')
+          install=omado.install
+          depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qtkeychain-qt6' 'openssl')
+          provides=('omado' 'omado-git')
+          conflicts=('omado' 'omado-git')
+          replaces=('omado-git')
+
+          package() {
+              cp -a "\$startdir/dist-root/." "\$pkgdir/"
+          }
+          EOF
+          chown -R builder:builder /tmp/omado-pkgbuild
+          su - builder -c "cd /tmp/omado-pkgbuild && makepkg -f --noconfirm --nodeps"
+          cp /tmp/omado-pkgbuild/omado-${VER}-1-x86_64.pkg.tar.zst dist/
+
+      - name: Generate and sign SHA256SUMS (Ed25519)
+        env:
+          OMADO_RELEASE_ED25519_KEY: ${{ secrets.OMADO_RELEASE_ED25519_KEY }}
+        run: |
+          if [ -z "$OMADO_RELEASE_ED25519_KEY" ]; then
+            echo "::error::Missing OMADO_RELEASE_ED25519_KEY secret"
+            exit 1
+          fi
+          KEY_FILE="$(mktemp)"
+          PUB_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE" "$PUB_FILE"' EXIT
+          chmod 600 "$KEY_FILE"
+          printf '%s\n' "$OMADO_RELEASE_ED25519_KEY" > "$KEY_FILE"
+
+          (
+            cd dist
+            sha256sum omado-v*-linux-x86_64.tar.gz omado-*-x86_64.pkg.tar.zst > SHA256SUMS
+            openssl pkeyutl -sign -rawin -inkey "$KEY_FILE" -in SHA256SUMS -out SHA256SUMS.sig
+            openssl pkey -in "$KEY_FILE" -pubout -out "$PUB_FILE"
+            openssl pkeyutl -verify -pubin -rawin -inkey "$PUB_FILE" -in SHA256SUMS -sigfile SHA256SUMS.sig
+          )
+
+          # Ensure CI signing key matches the public key pinned in src/core/UpdateService.h
+          PINNED_PUB="$(sed -n '/kDefaultReleaseKeyPem/,/;/p' src/core/UpdateService.h | sed -n 's/.*"\(.*\\n\)".*/\1/p' | sed 's/\\n$//' | tr -d '\r')"
+          ACTUAL_PUB="$(tr -d '\r' < "$PUB_FILE")"
+          if [ "$(printf '%s\n' "$PINNED_PUB")" != "$(printf '%s\n' "$ACTUAL_PUB")" ]; then
+            echo "::error::CI signing key does not match kDefaultReleaseKeyPem in src/core/UpdateService.h"
+            exit 1
+          fi
+
+      - name: Create draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: OmaDo ${{ steps.meta.outputs.tag }}
+          draft: true
+          generate_release_notes: true
+          files: |
+            dist/omado-v*.tar.gz
+            dist/omado-*.pkg.tar.zst
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
+
+# Future ARM64 runner job (enable when an aarch64 GitHub runner is available):
+#   build-aarch64:
+#     runs-on: ubuntu-24.04-arm
+#     container:
+#       image: archlinuxarm/archlinux:latest

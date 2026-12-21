@@ -772,7 +772,7 @@ QFuture<QList<Task>> LocalRepository::getPendingReminders() {
         QList<Task> tasks;
         QSqlDatabase db = getThreadDb();
         QSqlQuery q(db);
-        q.prepare("SELECT * FROM tasks WHERE reminder_at IS NOT NULL AND reminder_at != '' AND reminder_at <= :now AND is_completed = 0 AND reminded = 0");
+        q.prepare("SELECT * FROM tasks WHERE reminder_at IS NOT NULL AND reminder_at != '' AND replace(reminder_at, ' ', 'T') <= :now AND is_completed = 0 AND reminded = 0");
         q.bindValue(":now", QDateTime::currentDateTime().toString(Qt::ISODate));
         if (q.exec()) {
             while (q.next()) tasks.append(mapToTask(q, db, false));

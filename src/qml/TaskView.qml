@@ -57,12 +57,14 @@ Item {
                         Text {
                             visible: root.getListIcon() !== ""
                             text: root.getListIcon()
+                            textFormat: Text.PlainText
                             font.pixelSize: 20
                             Layout.alignment: Qt.AlignVCenter
                         }
 
                         Text {
                             text: root.getListTitle()
+                            textFormat: Text.PlainText
                             color: Theme.foreground
                             font.family: "iA Writer Mono"
                             font.pixelSize: 18
@@ -305,8 +307,8 @@ Item {
 
                         // Count Badge
                         Rectangle {
-                            height: 22
-                            width: countText.implicitWidth + 16
+                            Layout.preferredHeight: 22
+                            Layout.preferredWidth: countText.implicitWidth + 16
                             radius: 11
                             color: Qt.rgba(Theme.border.r, Theme.border.g, Theme.border.b, 0.4)
 

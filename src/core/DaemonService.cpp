@@ -1,8 +1,10 @@
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QUuid>
 #include "DaemonService.h"
+#include "UpdateService.h"
 #include "models/LocalRepository.h"
 #include "models/TaskListModel.h"
 #include "TaskInputParser.h"
@@ -57,6 +59,17 @@ bool DaemonService::registerService() {
 
     qDebug() << "[DaemonService] Servicio D-Bus io.omarchy.OmaDo registrado exitosamente";
     return true;
+}
+
+void DaemonService::setUpdateService(UpdateService *updateService) {
+    if (m_updateService == updateService) return;
+    if (m_updateService) {
+        disconnect(m_updateService, &UpdateService::updateStateChanged, this, &DaemonService::UpdateStateChanged);
+    }
+    m_updateService = updateService;
+    if (m_updateService) {
+        connect(m_updateService, &UpdateService::updateStateChanged, this, &DaemonService::UpdateStateChanged);
+    }
 }
 
 QList<OmaDoListEntry> DaemonService::GetLists() {
@@ -125,6 +138,7 @@ bool DaemonService::ToggleTask(const QString &taskId, bool completed) {
     if (ok) {
         emit TasksChanged(t.listId);
         emit TodayTasksChanged();
+        emit LocalDataChanged();
     }
     return ok;
 }
@@ -145,6 +159,7 @@ bool DaemonService::DeleteTask(const QString &taskId) {
     if (ok) {
         emit TasksChanged(t.listId);
         emit TodayTasksChanged();
+        emit LocalDataChanged();
     }
     return ok;
 }
@@ -235,6 +250,7 @@ QString DaemonService::CreateTaskFromNaturalText(const QString &rawInput, bool a
         if (addToMyDay || task.dueDate == QDate::currentDate() || (task.reminderAt.isValid() && task.reminderAt.date() == QDate::currentDate())) {
             emit TodayTasksChanged();
         }
+        emit LocalDataChanged();
         return created.id;
     }
 
@@ -290,6 +306,7 @@ bool DaemonService::RescheduleTaskForMyDay(const QString &taskId) {
     if (ok) {
         emit TodayTasksChanged();
         emit TasksChanged(QString());
+        emit LocalDataChanged();
     }
     return ok;
 }
@@ -308,6 +325,29 @@ bool DaemonService::SnoozeTask(const QString &taskId, int minutes) {
     if (ok) {
         emit TodayTasksChanged();
         emit TasksChanged(QString());
+        emit LocalDataChanged();
     }
     return ok;
+}
+
+QString DaemonService::GetUpdateStatus() {
+    if (m_updateService) {
+        return m_updateService->statusJson();
+    }
+    QJsonObject obj;
+    obj.insert(QStringLiteral("currentVersion"), QCoreApplication::applicationVersion());
+    obj.insert(QStringLiteral("latestVersion"), QString());
+    obj.insert(QStringLiteral("updateAvailable"), false);
+    obj.insert(QStringLiteral("requiresMajorConfirmation"), false);
+    obj.insert(QStringLiteral("state"), QStringLiteral("idle"));
+    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+void DaemonService::CheckForUpdates() {
+    if (!m_updateService) return;
+    if (m_updateCheckRateLimiter.isValid() && m_updateCheckRateLimiter.elapsed() < 5000) {
+        return;
+    }
+    m_updateCheckRateLimiter.restart();
+    m_updateService->checkForUpdates(true);
 }

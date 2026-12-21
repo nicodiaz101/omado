@@ -26,6 +26,33 @@ ApplicationWindow {
     x: Screen.width > width ? Math.round((Screen.width - width) / 2) : 0
     y: Screen.height > height ? Math.round((Screen.height - height) / 3) : 0
 
+    property bool awaitingPersist: false
+
+    Timer {
+        id: closeFallbackTimer
+        interval: 3000
+        repeat: false
+        onTriggered: {
+            if (quickAddWindow.awaitingPersist) {
+                quickAddWindow.awaitingPersist = false
+                quickAddWindow.close()
+            }
+        }
+    }
+
+    Connections {
+        target: TaskModel
+        function onTaskPersisted(taskId) {
+            if (!quickAddWindow.awaitingPersist) return
+            closeFallbackTimer.stop()
+            quickAddWindow.awaitingPersist = false
+            if (taskId !== "" && AuthManager.isAuthenticated) {
+                SyncEngine.syncNow()
+            }
+            quickAddWindow.close()
+        }
+    }
+
     Component.onCompleted: {
         quickAddWindow.requestActivate()
     }
@@ -82,8 +109,8 @@ ApplicationWindow {
                     }
 
                     Item {
-                        width: 16
-                        height: 16
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
 
                         AppIcon {
                             anchors.centerIn: parent
@@ -109,10 +136,8 @@ ApplicationWindow {
                 text: quickAddWindow.initialText
 
                 onTaskAdded: {
-                    if (AuthManager.isAuthenticated) {
-                        SyncEngine.syncNow()
-                    }
-                    quickAddWindow.close()
+                    quickAddWindow.awaitingPersist = true
+                    closeFallbackTimer.restart()
                 }
 
                 Component.onCompleted: {

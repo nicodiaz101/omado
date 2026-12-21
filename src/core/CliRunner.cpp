@@ -1,9 +1,12 @@
 #include "CliRunner.h"
 #include "DaemonService.h"
+#include "UpdateService.h"
 #include "models/LocalRepository.h"
 #include "TaskInputParser.h"
 #include <QTextStream>
 #include <QCoreApplication>
+#include <QEventLoop>
+#include <QTimer>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -11,8 +14,9 @@
 #include <QtDBus/QDBusInterface>
 #include <QtDBus/QDBusReply>
 #include <iostream>
+#include <memory>
 
-int CliRunner::run(const QStringList &args, LocalRepository *repo) {
+int CliRunner::run(const QStringList &args, LocalRepository *repo, UpdateService *updater) {
     if (args.isEmpty() || !repo) {
         return 1;
     }
@@ -220,9 +224,176 @@ int CliRunner::run(const QStringList &args, LocalRepository *repo) {
         }
         std::cerr << "Daemon de OmaDo no disponible. Inicia 'omado --daemon' primero." << std::endl;
         return 1;
+    } else if (subCmd == QLatin1String("update")) {
+        const bool jsonOutput = args.contains(QLatin1String("--json"));
+        const bool checkOnly = args.contains(QLatin1String("--check"));
+        const bool statusOnly = args.contains(QLatin1String("--status"));
+        const bool confirmMajor = args.contains(QLatin1String("--confirm-major"));
+
+        if (statusOnly) {
+            QString statusStr;
+            if (useDBus) {
+                QDBusReply<QString> reply = daemonIface->call(QStringLiteral("GetUpdateStatus"));
+                if (reply.isValid()) {
+                    statusStr = reply.value();
+                }
+            }
+            if (statusStr.isEmpty()) {
+                UpdateService localUpdater;
+                UpdateService *active = updater ? updater : &localUpdater;
+                statusStr = active->statusJson();
+            }
+            if (jsonOutput) {
+                std::cout << statusStr.toStdString() << std::endl;
+            } else {
+                const QJsonObject obj = QJsonDocument::fromJson(statusStr.toUtf8()).object();
+                std::cout << "OmaDo v" << obj.value("currentVersion").toString().toStdString()
+                          << " [" << obj.value("state").toString().toStdString() << "]";
+                if (obj.value("updateAvailable").toBool()) {
+                    std::cout << " -> v" << obj.value("latestVersion").toString().toStdString();
+                }
+                std::cout << std::endl;
+            }
+            return 0;
+        }
+
+        // En modo test sin UpdateService inyectado, no tocar la red externa
+        if (QStandardPaths::isTestModeEnabled() && !updater) {
+            UpdateService localUpdater;
+            if (jsonOutput) {
+                std::cout << localUpdater.statusJson().toStdString() << std::endl;
+            } else {
+                std::cout << "OmaDo v" << localUpdater.currentVersion().toStdString() << " (modo test)." << std::endl;
+            }
+            return 0;
+        }
+
+        std::unique_ptr<UpdateService> ownedUpdater;
+        UpdateService *active = updater;
+        if (!active) {
+            ownedUpdater = std::make_unique<UpdateService>();
+            active = ownedUpdater.get();
+        }
+
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        timeout.setInterval(20000);
+        bool checkDone = false;
+        QString checkErr;
+
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(active, &UpdateService::checkCompleted, &loop,
+                         [&](bool, const QString &, const QString &err) {
+            checkDone = true;
+            checkErr = err;
+            loop.quit();
+        });
+        timeout.start();
+        active->checkForUpdates(true);
+        if (!checkDone) {
+            loop.exec();
+        }
+        timeout.stop();
+
+        if (!checkDone) {
+            checkErr = QStringLiteral("Tiempo de espera agotado al comprobar actualizaciones.");
+        }
+
+        if (checkOnly) {
+            if (jsonOutput) {
+                std::cout << active->statusJson().toStdString() << std::endl;
+            } else if (!checkErr.isEmpty()) {
+                std::cerr << "Error: " << checkErr.toStdString() << std::endl;
+                return 1;
+            } else if (active->updateAvailable()) {
+                std::cout << "Actualización disponible: v"
+                          << active->currentVersion().toStdString()
+                          << " -> v"
+                          << active->latestVersion().toStdString()
+                          << std::endl;
+                if (active->requiresMajorConfirmation()) {
+                    std::cout << "Nota: salto de versión mayor; requiere --confirm-major para aplicar desde CLI." << std::endl;
+                }
+            } else {
+                std::cout << "OmaDo v" << active->currentVersion().toStdString() << " está al día." << std::endl;
+            }
+            return checkErr.isEmpty() ? 0 : 1;
+        }
+
+        if (!checkErr.isEmpty()) {
+            if (jsonOutput) {
+                std::cout << active->statusJson().toStdString() << std::endl;
+            } else {
+                std::cerr << "Error: " << checkErr.toStdString() << std::endl;
+            }
+            return 1;
+        }
+
+        if (!active->updateAvailable()) {
+            if (jsonOutput) {
+                std::cout << active->statusJson().toStdString() << std::endl;
+            } else {
+                std::cout << "OmaDo v" << active->currentVersion().toStdString() << " está al día." << std::endl;
+            }
+            return 0;
+        }
+
+        if (active->requiresMajorConfirmation() && !confirmMajor) {
+            if (jsonOutput) {
+                std::cout << active->statusJson().toStdString() << std::endl;
+            } else {
+                std::cerr << "Actualización mayor disponible (v"
+                          << active->currentVersion().toStdString()
+                          << " -> v"
+                          << active->latestVersion().toStdString()
+                          << "). Revisa las notas de versión y vuelve a ejecutar con --confirm-major."
+                          << std::endl;
+                if (!active->releaseNotesUrl().isEmpty()) {
+                    std::cerr << "Notas: " << active->releaseNotesUrl().toStdString() << std::endl;
+                }
+            }
+            return 2;
+        }
+
+        bool applyOk = false;
+        bool applyDone = false;
+        QString applyErr;
+        QEventLoop applyLoop;
+        QTimer applyTimeout;
+        applyTimeout.setSingleShot(true);
+        applyTimeout.setInterval(180000);
+        QObject::connect(&applyTimeout, &QTimer::timeout, &applyLoop, &QEventLoop::quit);
+        QObject::connect(active, &UpdateService::applyFinished, &applyLoop,
+                         [&](bool ok, const QString &err) {
+            applyDone = true;
+            applyOk = ok;
+            applyErr = err;
+            applyLoop.quit();
+        });
+        applyTimeout.start();
+        active->downloadAndApply();
+        if (!applyDone) {
+            applyLoop.exec();
+        }
+        applyTimeout.stop();
+
+        if (jsonOutput) {
+            std::cout << active->statusJson().toStdString() << std::endl;
+        } else if (applyOk) {
+            std::cout << "OmaDo actualizado a v" << active->latestVersion().toStdString()
+                      << ". Reinicia la aplicación para completar." << std::endl;
+        } else if (!applyErr.isEmpty()) {
+            std::cerr << "Error aplicando actualización: " << applyErr.toStdString() << std::endl;
+        } else if (!applyDone) {
+            std::cerr << "Tiempo de espera agotado al aplicar la actualización." << std::endl;
+        } else {
+            std::cout << "Actualización cancelada." << std::endl;
+        }
+        return applyOk ? 0 : 1;
     }
 
     std::cerr << "Subcomando desconocido: " << subCmd.toStdString() << std::endl;
-    std::cerr << "Subcomandos disponibles: add, list, done, reschedule, sync" << std::endl;
+    std::cerr << "Subcomandos disponibles: add, list, done, reschedule, sync, update" << std::endl;
     return 1;
 }
