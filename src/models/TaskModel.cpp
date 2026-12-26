@@ -1,5 +1,6 @@
 #include "TaskModel.h"
 #include "TaskListModel.h"
+#include "../core/SmartEntityDetector.h"
 #include "../core/SyncEngine.h"
 #include "../core/TaskInputParser.h"
 #include <QUuid>
@@ -301,7 +302,8 @@ QVariantMap TaskModel::selectedTask() const {
         {"reminderAt", t.reminderAt.isValid() ? t.reminderAt.toLocalTime().toString("yyyy-MM-dd HH:mm") : ""},
         {"reminders", remList},
         {"recurrence", t.recurrence},
-        {"steps", stepList}
+        {"steps", stepList},
+        {"smartEntities", SmartEntityDetector::detectAsVariantList(t.title + QLatin1Char('\n') + t.body)}
     };
 }
 
@@ -341,6 +343,8 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const {
             }
             return completedSteps;
         }
+        case SmartEntitiesRole:
+            return SmartEntityDetector::detectAsVariantList(t.title + QLatin1Char('\n') + t.body);
         default: return QVariant();
     }
 }
@@ -360,7 +364,8 @@ QHash<int, QByteArray> TaskModel::roleNames() const {
         {StepsRole, "steps"},
         {HasStepsRole, "hasSteps"},
         {StepsCountRole, "stepsCount"},
-        {CompletedStepsCountRole, "completedStepsCount"}
+        {CompletedStepsCountRole, "completedStepsCount"},
+        {SmartEntitiesRole, "smartEntities"}
     };
 }
 
@@ -1440,6 +1445,10 @@ QString trimTrailingUrlPunctuation(QString candidate) {
     return candidate;
 }
 } // namespace
+
+QVariantList TaskModel::detectSmartEntities(const QString &text) const {
+    return SmartEntityDetector::detectAsVariantList(text);
+}
 
 QStringList TaskModel::extractSafeUrls(const QString &text) const {
     static const QRegularExpression kUrlRe(QStringLiteral(R"(https?://[^\s<>"'\x00-\x1f\x7f]+)"));

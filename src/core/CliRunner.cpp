@@ -1,5 +1,6 @@
 #include "CliRunner.h"
 #include "DaemonService.h"
+#include "McpServer.h"
 #include "UpdateService.h"
 #include "models/LocalRepository.h"
 #include "TaskInputParser.h"
@@ -391,9 +392,24 @@ int CliRunner::run(const QStringList &args, LocalRepository *repo, UpdateService
             std::cout << "Actualización cancelada." << std::endl;
         }
         return applyOk ? 0 : 1;
+    } else if (subCmd == QLatin1String("mcp")) {
+        McpServer server(repo);
+        return server.runStdio();
+    } else if (subCmd == QLatin1String("skill")) {
+        if (args.size() >= 2 && args.at(1).compare(QLatin1String("install"), Qt::CaseInsensitive) == 0) {
+            QString err;
+            if (!McpServer::installSkill(QString(), &err)) {
+                std::cerr << "Error instalando skill/MCP: " << err.toStdString() << std::endl;
+                return 1;
+            }
+            std::cout << "Skill y configuración MCP de OmaDo instalados en ~/.gemini/config/." << std::endl;
+            return 0;
+        }
+        std::cerr << "Uso: omado skill install" << std::endl;
+        return 1;
     }
 
     std::cerr << "Subcomando desconocido: " << subCmd.toStdString() << std::endl;
-    std::cerr << "Subcomandos disponibles: add, list, done, reschedule, sync, update" << std::endl;
+    std::cerr << "Subcomandos disponibles: add, list, done, reschedule, sync, update, mcp, skill" << std::endl;
     return 1;
 }

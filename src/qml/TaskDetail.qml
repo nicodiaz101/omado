@@ -958,66 +958,15 @@ Rectangle {
                 }
             }
 
-            // Clickable URL chips detected in title or body note
-            Flow {
+            // Copyable smart entity chips (URL, Meeting URL, Email, Phone, Address)
+            SmartEntityChips {
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
                 Layout.rightMargin: 12
-                spacing: 6
-                visible: detectedUrls.length > 0
-
-                property var detectedUrls: TaskModel.extractSafeUrls((titleInput.text || "") + "\n" + (bodyArea.text || ""))
-
-                Repeater {
-                    model: parent.detectedUrls
-
-                    delegate: Rectangle {
-                        height: 24
-                        width: Math.min(296, urlChipRow.implicitWidth + 16)
-                        radius: 12
-                        color: urlChipArea.containsMouse
-                               ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.25)
-                               : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
-                        border.color: Theme.accent
-                        border.width: 1
-
-                        Row {
-                            id: urlChipRow
-                            anchors.centerIn: parent
-                            spacing: 4
-
-                            AppIcon {
-                                name: "list"
-                                size: 11
-                                color: Theme.accent
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-
-                            Text {
-                                text: modelData
-                                textFormat: Text.PlainText
-                                color: Theme.accent
-                                font.family: "iA Writer Mono"
-                                font.pixelSize: 10
-                                elide: Text.ElideRight
-                                width: Math.min(260, implicitWidth)
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                        }
-
-                        MouseArea {
-                            id: urlChipArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: TaskModel.openExternalUrl(modelData)
-
-                            ToolTip.visible: containsMouse
-                            ToolTip.text: modelData
-                            ToolTip.delay: 300
-                        }
-                    }
-                }
+                chipHeight: 24
+                maxChipWidth: 296
+                maxVisible: 0
+                entities: TaskModel.detectSmartEntities((titleInput.text || "") + "\n" + (bodyArea.text || ""))
             }
 
             Item { Layout.fillHeight: true; Layout.preferredHeight: 20 }

@@ -32,7 +32,8 @@ public:
         StepsRole,
         HasStepsRole,
         StepsCountRole,
-        CompletedStepsCountRole
+        CompletedStepsCountRole,
+        SmartEntitiesRole
     };
     
     explicit TaskModel(LocalRepository *repo, SyncEngine *sync = nullptr, QObject *parent = nullptr);
@@ -106,6 +107,7 @@ public:
     Q_INVOKABLE QString configuredHyprlandShortcut() const;
     Q_INVOKABLE void copyToClipboard(const QString &text);
     Q_INVOKABLE QString readClipboardText() const;
+    Q_INVOKABLE QVariantList detectSmartEntities(const QString &text) const;
     Q_INVOKABLE QStringList extractSafeUrls(const QString &text) const;
     Q_INVOKABLE bool openExternalUrl(const QString &rawUrl) const;
     Q_INVOKABLE QVariantMap taskSnapshotForSnooze(const QString &taskId) const;

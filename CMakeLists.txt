@@ -40,7 +40,16 @@ add_library(omado_lib STATIC
     src/core/UpdateService.cpp
     src/core/WeatherService.cpp
     src/core/SettingsBridge.cpp
+    src/core/SmartEntityDetector.cpp
+    src/core/McpServer.cpp
     src/models/TimelineModel.cpp
+)
+
+qt_add_resources(omado_lib "omado_resources"
+    PREFIX "/qt/qml/OmaDo/resources"
+    BASE "src/resources"
+    FILES
+        src/resources/SKILL.md
 )
 
 qt_add_resources(omado_lib "omado_i18n"
@@ -146,6 +155,7 @@ qt_add_qml_module(omado
         src/qml/components/TimelineTaskDelegate.qml
         src/qml/components/MeshPairingDialog.qml
         src/qml/components/SettingsDialog.qml
+        src/qml/components/SmartEntityChips.qml
     RESOURCES
         fonts/iAWriterMono-Regular.ttf
         fonts/iAWriterMono-Bold.ttf
@@ -154,11 +164,16 @@ qt_add_qml_module(omado
         icons/arrow-down-up.svg
         icons/calendar.svg
         icons/close.svg
+        icons/copy.svg
+        icons/external-link.svg
         icons/eye.svg
         icons/eye-off.svg
         icons/folder.svg
         icons/list.svg
+        icons/mail.svg
+        icons/map-pin.svg
         icons/omado.svg
+        icons/phone.svg
         icons/plus.svg
         icons/qr-code.svg
         icons/repeat.svg

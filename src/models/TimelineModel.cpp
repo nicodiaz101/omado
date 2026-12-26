@@ -1,5 +1,6 @@
 #include "TimelineModel.h"
 #include "LocalRepository.h"
+#include "core/SmartEntityDetector.h"
 #include "core/WeatherService.h"
 
 #include <QCoreApplication>
@@ -480,6 +481,7 @@ void TimelineModel::rebuildEntries() {
                 : snzLocal.toString(QStringLiteral("MM-dd HH:mm"));
         }
         e.remindersSummary = buildRemindersSummary(t, e.dayIso);
+        e.smartEntities = SmartEntityDetector::detectAsVariantList(t.title + QLatin1Char('\n') + t.body);
         e.sortKeyLocal = sortLocal;
 
         if (isAllDay) {

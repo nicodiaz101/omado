@@ -31,6 +31,7 @@ ListView {
         required property string importance
         required property string snoozedUntilLabel
         required property var remindersSummary
+        required property var smartEntities
         required property var weatherSummary
         required property string meetingUrl
         required property string location
@@ -203,6 +204,7 @@ ListView {
                     importance: rowItem.importance
                     snoozedUntilLabel: rowItem.snoozedUntilLabel
                     remindersSummary: rowItem.remindersSummary
+                    smartEntities: rowItem.smartEntities
                     hasSteps: rowItem.hasSteps
                     stepsCount: rowItem.stepsCount
                     completedStepsCount: rowItem.completedStepsCount

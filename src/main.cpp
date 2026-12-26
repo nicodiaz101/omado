@@ -31,6 +31,7 @@
 #include <QDebug>
 #include <QTextStream>
 #include <QLoggingCategory>
+#include <cstdio>
 
 namespace {
 
@@ -165,6 +166,8 @@ int main(int argc, char *argv[])
                                 << "  done <task-id>                     Marcar tarea como completada\n"
                                 << "  reschedule <task-id>               Reprogramar tarea para Mi Día\n"
                                 << "  sync                               Solicitar sincronización al daemon\n"
+                                << "  mcp                                Ejecutar servidor MCP local sobre stdio\n"
+                                << "  skill install                      Instalar SKILL.md y configurar mcp_config.json\n"
                                 << "  update [--check|--status|--apply] [--json] [--confirm-major]\n"
                                 << "                                     Comprobar o aplicar actualizaciones firmadas\n";
             return 0;
@@ -178,6 +181,15 @@ int main(int argc, char *argv[])
     }
 
     if (!cliArgs.isEmpty()) {
+        if (cliArgs.first().compare(QLatin1String("mcp"), Qt::CaseInsensitive) == 0) {
+            // Garantizar stdout 100% JSON-RPC puro redirigiendo logs Qt a stderr
+            qInstallMessageHandler([](QtMsgType, const QMessageLogContext &, const QString &msg) {
+                const QByteArray utf8 = msg.toUtf8();
+                std::fwrite(utf8.constData(), 1, static_cast<size_t>(utf8.size()), stderr);
+                std::fputc('\n', stderr);
+                std::fflush(stderr);
+            });
+        }
         QCoreApplication app(argc, argv);
         app.setOrganizationName("omacom-io");
         app.setApplicationName("OmaDo");

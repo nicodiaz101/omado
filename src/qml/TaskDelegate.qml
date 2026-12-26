@@ -7,7 +7,7 @@ import "components"
 Rectangle {
     id: root
     width: ListView.view ? ListView.view.width : parent.width
-    height: 40
+    height: Math.max(40, contentCol.implicitHeight + 14)
     color: TaskModel.selectedIndex === index 
            ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.08)
            : (mouseArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.04) : "transparent")
@@ -43,6 +43,7 @@ Rectangle {
 
         // Title and metadata column
         ColumnLayout {
+            id: contentCol
             Layout.fillWidth: true
             spacing: 2
 
@@ -134,6 +135,15 @@ Rectangle {
                     opacity: 0.5
                     anchors.verticalCenter: parent.verticalCenter
                 }
+            }
+
+            // Copyable smart entity chips (max 2 + "+N")
+            SmartEntityChips {
+                Layout.fillWidth: true
+                entities: model.smartEntities || []
+                maxVisible: 2
+                chipHeight: 18
+                maxChipWidth: 190
             }
         }
 

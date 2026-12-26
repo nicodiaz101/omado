@@ -15,6 +15,7 @@ Item {
     property string importance: "normal"
     property string snoozedUntilLabel: ""
     property var remindersSummary: []
+    property var smartEntities: []
     property bool hasSteps: false
     property int stepsCount: 0
     property int completedStepsCount: 0
@@ -228,6 +229,15 @@ Item {
                         size: 11
                         color: Theme.subtext
                     }
+                }
+
+                // Copyable smart entity chips (max 2 + "+N")
+                SmartEntityChips {
+                    Layout.fillWidth: true
+                    entities: root.smartEntities || []
+                    maxVisible: 2
+                    chipHeight: 18
+                    maxChipWidth: 190
                 }
             }
 

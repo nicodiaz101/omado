@@ -21,6 +21,8 @@ set(TEST_TARGETS
     tst_UpdateService
     tst_WeatherService
     tst_TimelineModel
+    tst_SmartEntityDetector
+    tst_McpServer
 )
 
 foreach(test_name ${TEST_TARGETS})
