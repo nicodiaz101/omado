@@ -8,6 +8,7 @@
 #include <QVersionNumber>
 #include <functional>
 
+class LocalRepository;
 class SyncEngine;
 
 class UpdateService : public QObject {
@@ -26,6 +27,8 @@ class UpdateService : public QObject {
 public:
     explicit UpdateService(SyncEngine *syncEngine = nullptr, QObject *parent = nullptr);
     ~UpdateService() override;
+
+    void setRepository(LocalRepository *repo);
 
     QString currentVersion() const { return m_currentVersion; }
     QString latestVersion() const { return m_latestVersion; }
@@ -102,6 +105,7 @@ private:
     void persistStatusSnapshot() const;
 
     SyncEngine             *m_syncEngine = nullptr;
+    LocalRepository        *m_repo = nullptr;
     QNetworkAccessManager  *m_nam = nullptr;
     QTimer                 *m_initialTimer = nullptr;
     QTimer                 *m_periodicTimer = nullptr;

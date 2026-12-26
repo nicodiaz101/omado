@@ -45,6 +45,7 @@ public slots:
     Q_SCRIPTABLE QString GetMeshStatus();
     Q_SCRIPTABLE QString GetAppStatus();
     Q_SCRIPTABLE bool UpdateSetting(const QString &key, const QString &value);
+    Q_SCRIPTABLE void ReloadMeshState();
     Q_SCRIPTABLE QString GetUpdateStatus();
     Q_SCRIPTABLE void CheckForUpdates();
 
@@ -58,6 +59,7 @@ signals:
     void LocalDataChanged();
     void SyncRequested();
     void SyncScheduled(int delayMs);
+    void ReloadMeshRequested();
 
 private:
     LocalRepository *m_repository;

@@ -21,6 +21,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QTextStream>
+#include <QTimeZone>
 #include <algorithm>
 #include <memory>
 
@@ -248,6 +249,39 @@ QVariantMap TaskModel::selectedTask() const {
     for (const auto &s : t.steps) {
         stepList.append(s.toVariantMap());
     }
+    QVariantList remList;
+    for (const auto &r : t.reminders) {
+        if (r.deletedAt.isValid()) continue;
+        QVariantMap rm = r.toVariantMap();
+        QString label;
+        if (r.reminderType == QLatin1String("offset")) {
+            if (r.offsetMinutes <= 0) label = tr("At due");
+            else if (r.offsetMinutes % 1440 == 0) label = tr("%1d before").arg(r.offsetMinutes / 1440);
+            else if (r.offsetMinutes % 60 == 0) label = tr("%1h before").arg(r.offsetMinutes / 60);
+            else label = tr("%1m before").arg(r.offsetMinutes);
+        } else if (r.absoluteAt.isValid()) {
+            label = r.absoluteAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+        }
+        rm.insert(QStringLiteral("label"), label);
+        remList.append(rm);
+    }
+
+    QString dueTimeLabel;
+    if (t.dueHasTime && !t.dueAt.isEmpty()) {
+        QDateTime dueUtc = QDateTime::fromString(t.dueAt, Qt::ISODateWithMs);
+        if (!dueUtc.isValid()) dueUtc = QDateTime::fromString(t.dueAt, Qt::ISODate);
+        if (dueUtc.isValid()) dueTimeLabel = dueUtc.toLocalTime().toString(QStringLiteral("HH:mm"));
+    }
+
+    const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+    const bool snoozedActive = t.snoozedUntil.isValid() && t.snoozedUntil.toUTC() > nowUtc;
+    QString snoozedUntilLabel;
+    if (snoozedActive) {
+        const QDateTime snzLocal = t.snoozedUntil.toLocalTime();
+        snoozedUntilLabel = (snzLocal.date() == QDate::currentDate())
+            ? snzLocal.toString(QStringLiteral("HH:mm"))
+            : snzLocal.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+    }
 
     return {
         {"id", t.id},
@@ -258,7 +292,14 @@ QVariantMap TaskModel::selectedTask() const {
         {"isMyDay", t.isMyDay},
         {"importance", t.importance},
         {"dueDate", t.dueDate.isValid() ? t.dueDate.toString(Qt::ISODate) : ""},
+        {"dueAt", t.dueAt},
+        {"dueHasTime", t.dueHasTime},
+        {"dueTimeLabel", dueTimeLabel},
+        {"snoozedUntil", t.snoozedUntil.isValid() ? t.snoozedUntil.toUTC().toString(Qt::ISODateWithMs) : ""},
+        {"snoozedUntilLabel", snoozedUntilLabel},
+        {"snoozedActive", snoozedActive},
         {"reminderAt", t.reminderAt.isValid() ? t.reminderAt.toLocalTime().toString("yyyy-MM-dd HH:mm") : ""},
+        {"reminders", remList},
         {"recurrence", t.recurrence},
         {"steps", stepList}
     };
@@ -1152,6 +1193,218 @@ void TaskModel::copyToClipboard(const QString &text) {
     }
 }
 
+QString TaskModel::readClipboardText() const {
+    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        return QString();
+    }
+    QClipboard *cb = QGuiApplication::clipboard();
+    return cb ? cb->text() : QString();
+}
+
+void TaskModel::selectTaskById(const QString &taskId) {
+    const QString cleanId = taskId.trimmed();
+    if (cleanId.isEmpty()) {
+        setSelectedIndex(-1);
+        return;
+    }
+    for (int row = 0; row < m_visibleIndices.count(); ++row) {
+        if (m_tasks[m_visibleIndices[row]].id == cleanId) {
+            setSelectedIndex(row);
+            return;
+        }
+    }
+}
+
+void TaskModel::toggleTaskCompletionById(const QString &taskId) {
+    const QString cleanId = taskId.trimmed();
+    if (cleanId.isEmpty()) return;
+    for (int row = 0; row < m_visibleIndices.count(); ++row) {
+        if (m_tasks[m_visibleIndices[row]].id == cleanId) {
+            toggleTaskCompletion(row);
+            emit taskPersisted(cleanId);
+            return;
+        }
+    }
+}
+
+void TaskModel::toggleTaskImportanceById(const QString &taskId) {
+    const QString cleanId = taskId.trimmed();
+    if (cleanId.isEmpty()) return;
+    for (int row = 0; row < m_visibleIndices.count(); ++row) {
+        if (m_tasks[m_visibleIndices[row]].id == cleanId) {
+            toggleTaskImportance(row);
+            emit taskPersisted(cleanId);
+            return;
+        }
+    }
+}
+
+void TaskModel::updateTaskDueAtById(const QString &taskId, const QString &dueAt, bool dueHasTime) {
+    if (!m_repo || taskId.trimmed().isEmpty()) return;
+    const QString cleanId = taskId.trimmed();
+    const QString cleanDue = dueAt.trimmed();
+
+    QString normalizedDueAt;
+    QDate normalizedDate;
+    bool normalizedHasTime = false;
+    QString tz;
+
+    if (!cleanDue.isEmpty()) {
+        if (dueHasTime) {
+            QDateTime dt = QDateTime::fromString(cleanDue, Qt::ISODateWithMs);
+            if (!dt.isValid()) dt = QDateTime::fromString(cleanDue, Qt::ISODate);
+            if (!dt.isValid()) dt = QDateTime::fromString(cleanDue, QStringLiteral("yyyy-MM-dd HH:mm"));
+            if (!dt.isValid()) return;
+            normalizedDueAt = dt.toUTC().toString(Qt::ISODateWithMs);
+            normalizedDate = dt.toLocalTime().date();
+            normalizedHasTime = true;
+            tz = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+        } else {
+            const QDate d = QDate::fromString(cleanDue.left(10), Qt::ISODate);
+            if (!d.isValid()) return;
+            normalizedDueAt = d.toString(Qt::ISODate);
+            normalizedDate = d;
+            normalizedHasTime = false;
+        }
+    }
+
+    auto applyFields = [normalizedDueAt, normalizedDate, normalizedHasTime, tz](Task &t) {
+        t.dueAt = normalizedDueAt;
+        t.dueHasTime = normalizedHasTime;
+        t.dueDate = normalizedDate;
+        t.dueTz = tz;
+        if (normalizedDueAt.isEmpty()) {
+            // Evitar que computeDueAndPrimaryReminderForWrite regenere due_at desde el campo legado reminderAt
+            t.reminderAt = QDateTime();
+        }
+    };
+
+    for (int i = 0; i < m_tasks.count(); ++i) {
+        if (m_tasks[i].id == cleanId) {
+            applyFields(m_tasks[i]);
+            const int visRow = m_visibleIndices.indexOf(i);
+            if (visRow >= 0) {
+                notifyRowChanged(visRow);
+            }
+            Task copy = m_tasks[i];
+            if (normalizedDueAt.isEmpty()) copy.reminderAt = QDateTime();
+            const QString listId = copy.listId;
+            const bool isToday = copy.isMyDay || copy.dueDate == QDate::currentDate();
+            QPointer<TaskModel> guard(this);
+            auto *watcher = new QFutureWatcher<bool>(this);
+            connect(watcher, &QFutureWatcher<bool>::finished, this, [guard, watcher, cleanId, listId, isToday]() {
+                const bool ok = watcher->result();
+                watcher->deleteLater();
+                if (!guard || !ok) return;
+                guard->notifyDBusChange(listId, isToday);
+                if (guard->m_sync) guard->m_sync->scheduleSync(800);
+                emit guard->taskPersisted(cleanId);
+            });
+            watcher->setFuture(m_repo->updateTask(copy));
+            return;
+        }
+    }
+
+    QPointer<TaskModel> guard(this);
+    auto *fetchW = new QFutureWatcher<Task>(this);
+    connect(fetchW, &QFutureWatcher<Task>::finished, this, [guard, fetchW, applyFields, cleanId]() {
+        Task t = fetchW->result();
+        fetchW->deleteLater();
+        if (!guard || t.id.isEmpty()) return;
+        applyFields(t);
+        const QString listId = t.listId;
+        auto *updW = new QFutureWatcher<bool>(guard.data());
+        connect(updW, &QFutureWatcher<bool>::finished, guard.data(), [guard, updW, cleanId, listId]() {
+            const bool ok = updW->result();
+            updW->deleteLater();
+            if (!guard || !ok) return;
+            guard->notifyDBusChange(listId, true);
+            if (guard->m_sync) guard->m_sync->scheduleSync(800);
+            emit guard->taskPersisted(cleanId);
+        });
+        updW->setFuture(guard->m_repo->updateTask(t));
+    });
+    fetchW->setFuture(m_repo->fetchTaskById(cleanId));
+}
+
+void TaskModel::addTaskReminderById(const QString &taskId,
+                                    const QString &reminderType,
+                                    int offsetMinutes,
+                                    const QString &absoluteIsoUtc) {
+    if (!m_repo || taskId.trimmed().isEmpty()) return;
+    const QString cleanId = taskId.trimmed();
+    TaskReminder rem;
+    rem.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    rem.taskId = cleanId;
+    if (reminderType == QLatin1String("absolute")) {
+        QDateTime absDt = QDateTime::fromString(absoluteIsoUtc.trimmed(), Qt::ISODateWithMs);
+        if (!absDt.isValid()) absDt = QDateTime::fromString(absoluteIsoUtc.trimmed(), Qt::ISODate);
+        if (!absDt.isValid()) return;
+        rem.reminderType = QStringLiteral("absolute");
+        rem.offsetMinutes = 0;
+        rem.absoluteAt = absDt.toUTC();
+    } else {
+        rem.reminderType = QStringLiteral("offset");
+        rem.offsetMinutes = qBound(0, offsetMinutes, 60 * 24 * 365);
+    }
+
+    QPointer<TaskModel> guard(this);
+    auto *watcher = new QFutureWatcher<TaskReminder>(this);
+    connect(watcher, &QFutureWatcher<TaskReminder>::finished, this, [guard, watcher, cleanId]() {
+        const TaskReminder created = watcher->result();
+        watcher->deleteLater();
+        if (!guard || created.id.isEmpty()) return;
+        for (int i = 0; i < guard->m_tasks.count(); ++i) {
+            if (guard->m_tasks[i].id == cleanId) {
+                guard->m_tasks[i].reminders.append(created);
+                const int visRow = guard->m_visibleIndices.indexOf(i);
+                if (visRow >= 0) guard->notifyRowChanged(visRow);
+                break;
+            }
+        }
+        guard->notifyDBusChange(QString(), true);
+        if (guard->m_sync) guard->m_sync->scheduleSync(800);
+        emit guard->taskPersisted(cleanId);
+    });
+    watcher->setFuture(m_repo->addReminder(rem));
+}
+
+void TaskModel::deleteTaskReminderById(const QString &taskId, const QString &reminderId) {
+    if (!m_repo || taskId.trimmed().isEmpty() || reminderId.trimmed().isEmpty()) return;
+    const QString cleanTaskId = taskId.trimmed();
+    const QString cleanRemId = reminderId.trimmed();
+
+    for (int i = 0; i < m_tasks.count(); ++i) {
+        if (m_tasks[i].id == cleanTaskId) {
+            for (int r = 0; r < m_tasks[i].reminders.size(); ++r) {
+                if (m_tasks[i].reminders[r].id == cleanRemId) {
+                    m_tasks[i].reminders.removeAt(r);
+                    const int visRow = m_visibleIndices.indexOf(i);
+                    if (visRow >= 0) notifyRowChanged(visRow);
+                    break;
+                }
+            }
+            break;
+        }
+    }
+
+    QPointer<TaskModel> guard(this);
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [guard, watcher, cleanTaskId]() {
+        const bool ok = watcher->result();
+        watcher->deleteLater();
+        if (!guard || !ok) return;
+        guard->notifyDBusChange(QString(), true);
+        if (guard->m_sync) guard->m_sync->scheduleSync(800);
+        emit guard->taskPersisted(cleanTaskId);
+    });
+    watcher->setFuture(m_repo->deleteReminder(cleanRemId));
+}
+
+void TaskModel::clearTaskSnoozeById(const QString &taskId) {
+    setTaskSnoozedUntil(taskId, QString());
+}
+
 namespace {
 bool isSafeHttpUrl(const QUrl &url) {
     if (!url.isValid()) return false;
@@ -1295,6 +1548,16 @@ bool TaskModel::setTaskSnoozedUntil(const QString &taskId, const QString &isoUtc
             QDBusMessage reply = bus.call(call, QDBus::Block, 2000);
             if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
                 const bool ok = reply.arguments().first().toBool();
+                if (ok) {
+                    for (int i = 0; i < m_tasks.count(); ++i) {
+                        if (m_tasks[i].id == cleanId) {
+                            m_tasks[i].snoozedUntil = targetUtc;
+                            const int visRow = m_visibleIndices.indexOf(i);
+                            if (visRow >= 0) notifyRowChanged(visRow);
+                            break;
+                        }
+                    }
+                }
                 emit snoozeSaved(ok, cleanId);
                 return ok;
             }
@@ -1308,6 +1571,14 @@ bool TaskModel::setTaskSnoozedUntil(const QString &taskId, const QString &isoUtc
     }
     const bool ok = m_repo->setTaskSnoozedUntil(cleanId, targetUtc).result();
     if (ok) {
+        for (int i = 0; i < m_tasks.count(); ++i) {
+            if (m_tasks[i].id == cleanId) {
+                m_tasks[i].snoozedUntil = targetUtc;
+                const int visRow = m_visibleIndices.indexOf(i);
+                if (visRow >= 0) notifyRowChanged(visRow);
+                break;
+            }
+        }
         notifyDBusChange(QString(), true);
         if (m_sync) {
             m_sync->scheduleSync(500);

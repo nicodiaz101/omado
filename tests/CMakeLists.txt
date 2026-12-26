@@ -19,6 +19,8 @@ set(TEST_TARGETS
     tst_Translator
     tst_CliRunner
     tst_UpdateService
+    tst_WeatherService
+    tst_TimelineModel
 )
 
 foreach(test_name ${TEST_TARGETS})

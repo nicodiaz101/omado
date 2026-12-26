@@ -72,6 +72,48 @@ Rectangle {
         return qsTr("Repeat")
     }
 
+    function localIsoToUtcIso(localIso) {
+        var parts = localIso.split(/[-T:]/)
+        if (parts.length < 5) return ""
+        var dt = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10),
+                          parseInt(parts[3], 10), parseInt(parts[4], 10), 0)
+        if (isNaN(dt.getTime())) return ""
+        return dt.toISOString()
+    }
+
+    function applyDueDateWithOptionalTime(isoDate, keepTime) {
+        if (!root.loadedTaskId) return
+        if (!isoDate || isoDate === "") {
+            TaskModel.updateTaskDueAtById(root.loadedTaskId, "", false)
+            return
+        }
+        if (keepTime && root.task && root.task.dueHasTime && root.task.dueTimeLabel !== "") {
+            const utc = localIsoToUtcIso(isoDate + "T" + root.task.dueTimeLabel + ":00")
+            if (utc !== "") {
+                TaskModel.updateTaskDueAtById(root.loadedTaskId, utc, true)
+                return
+            }
+        }
+        TaskModel.updateTaskDueAtById(root.loadedTaskId, isoDate, false)
+    }
+
+    function applyDueTime(hhmm) {
+        if (!root.loadedTaskId || !root.task) return
+        var baseDate = (root.task.dueDate && root.task.dueDate !== "")
+                       ? root.task.dueDate
+                       : Qt.formatDate(new Date(), "yyyy-MM-dd")
+        var trimmed = hhmm.trim()
+        if (trimmed === "") {
+            TaskModel.updateTaskDueAtById(root.loadedTaskId, baseDate, false)
+            return
+        }
+        if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(trimmed)) return
+        var utc = localIsoToUtcIso(baseDate + "T" + trimmed + ":00")
+        if (utc !== "") {
+            TaskModel.updateTaskDueAtById(root.loadedTaskId, utc, true)
+        }
+    }
+
     onTaskChanged: syncFromSelectedTask()
     Component.onCompleted: syncFromSelectedTask()
     Component.onDestruction: flushPendingEdits()
@@ -344,7 +386,75 @@ Rectangle {
                     }
                 }
 
-                // Due Date Button
+                // Active Snooze Banner (never alters due_at)
+                Rectangle {
+                    visible: Boolean(root.task && root.task.snoozedActive === true)
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: snoozeRow.implicitHeight + 12
+                    radius: 4
+                    color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.10)
+                    border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.45)
+                    border.width: 1
+
+                    RowLayout {
+                        id: snoozeRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 8
+                        spacing: 8
+
+                        AppIcon {
+                            name: "alarm"
+                            size: 14
+                            color: Theme.accent
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+
+                            Text {
+                                text: qsTr("Snoozed until %1").arg(root.task && root.task.snoozedUntilLabel ? root.task.snoozedUntilLabel : "")
+                                textFormat: Text.PlainText
+                                color: Theme.accent
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 11
+                                font.bold: true
+                            }
+
+                            Text {
+                                text: qsTr("Original due time unchanged")
+                                color: Theme.subtext
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 9
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: 20
+                            Layout.preferredHeight: 20
+                            radius: 10
+                            color: clearSnzArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.1) : "transparent"
+
+                            AppIcon {
+                                anchors.centerIn: parent
+                                name: "close"
+                                size: 10
+                                color: Theme.subtext
+                            }
+
+                            MouseArea {
+                                id: clearSnzArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: TaskModel.clearTaskSnoozeById(root.loadedTaskId)
+                            }
+                        }
+                    }
+                }
+
+                // Due Date Button (date + optional due_has_time)
                 Rectangle {
                     id: dueDateBtn
                     Layout.fillWidth: true
@@ -367,10 +477,18 @@ Rectangle {
 
                         Text {
                             Layout.fillWidth: true
-                            text: (root.task && root.task.dueDate !== "") ? (qsTr("Due: ") + root.task.dueDate) : qsTr("Add due date")
+                            text: {
+                                if (!root.task || root.task.dueDate === "") return qsTr("Add due date")
+                                if (root.task.dueHasTime && root.task.dueTimeLabel !== "") {
+                                    return qsTr("Due: ") + root.task.dueDate + " " + root.task.dueTimeLabel
+                                }
+                                return qsTr("Due: ") + root.task.dueDate
+                            }
+                            textFormat: Text.PlainText
                             color: (root.task && root.task.dueDate !== "") ? Theme.accent : Theme.foreground
                             font.family: "iA Writer Mono"
                             font.pixelSize: 12
+                            elide: Text.ElideRight
                         }
                     }
 
@@ -385,53 +503,343 @@ Rectangle {
                         x: parent.width - width
                         y: parent.height + 4
                         onDateSelected: function(isoDate) {
-                            TaskModel.updateTaskDueDate(root.selectedIndex, isoDate)
+                            root.applyDueDateWithOptionalTime(isoDate, true)
                         }
                     }
                 }
 
-                // Reminder Button
-                Rectangle {
-                    id: reminderBtn
+                // Optional Due Time Row (visible when a due date is set)
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 34
-                    radius: 4
-                    color: Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.03)
+                    spacing: 6
+                    visible: Boolean(root.task && root.task.dueDate !== undefined && root.task.dueDate !== "")
+
+                    Text {
+                        text: qsTr("Time")
+                        color: Theme.subtext
+                        font.family: "iA Writer Mono"
+                        font.pixelSize: 11
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 68
+                        Layout.preferredHeight: 26
+                        radius: 4
+                        color: Theme.background
+                        border.color: dueTimeInput.activeFocus ? Theme.accent : Theme.border
+                        border.width: 1
+
+                        TextInput {
+                            id: dueTimeInput
+                            anchors.fill: parent
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 6
+                            verticalAlignment: TextInput.AlignVCenter
+                            horizontalAlignment: TextInput.AlignHCenter
+                            color: Theme.foreground
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 11
+                            selectByMouse: true
+                            maximumLength: 5
+                            text: (root.task && root.task.dueHasTime && root.task.dueTimeLabel) ? root.task.dueTimeLabel : ""
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "HH:mm"
+                                color: Theme.subtext
+                                opacity: 0.45
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 10
+                                visible: dueTimeInput.text.length === 0
+                            }
+
+                            onAccepted: root.applyDueTime(text)
+                            onEditingFinished: {
+                                if (!root.isSyncingFields && text.trim() !== "") root.applyDueTime(text)
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 26
+                        Layout.preferredWidth: applyTimeTxt.implicitWidth + 14
+                        radius: 4
+                        color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14)
+                        border.color: Theme.accent
+                        border.width: 1
+
+                        Text {
+                            id: applyTimeTxt
+                            anchors.centerIn: parent
+                            text: qsTr("Set")
+                            color: Theme.accent
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 10
+                            font.bold: true
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.applyDueTime(dueTimeInput.text)
+                        }
+                    }
+
+                    Rectangle {
+                        visible: Boolean(root.task && root.task.dueHasTime === true)
+                        Layout.preferredHeight: 26
+                        Layout.preferredWidth: 26
+                        radius: 4
+                        color: clearTimeArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"
+
+                        AppIcon {
+                            anchors.centerIn: parent
+                            name: "close"
+                            size: 11
+                            color: Theme.subtext
+                        }
+
+                        MouseArea {
+                            id: clearTimeArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                dueTimeInput.text = ""
+                                root.applyDueTime("")
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                // Multiple Reminders Section (task_reminders)
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
 
                     RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 10
+                        Layout.fillWidth: true
+                        spacing: 6
 
                         AppIcon {
                             name: "alarm"
-                            size: 15
-                            color: (root.task && root.task.reminderAt !== "") ? Theme.accent : Theme.foreground
+                            size: 14
+                            color: (root.task && root.task.reminders && root.task.reminders.length > 0) ? Theme.accent : Theme.foreground
                             opacity: 0.7
                         }
 
                         Text {
                             Layout.fillWidth: true
-                            text: (root.task && root.task.reminderAt !== "") ? (qsTr("Remind: ") + root.task.reminderAt) : qsTr("Remind me")
-                            color: (root.task && root.task.reminderAt !== "") ? Theme.accent : Theme.foreground
+                            text: qsTr("Reminders")
+                            color: Theme.foreground
+                            opacity: 0.75
                             font.family: "iA Writer Mono"
-                            font.pixelSize: 12
+                            font.pixelSize: 11
+                        }
+
+                        Rectangle {
+                            id: addReminderBtn
+                            Layout.preferredHeight: 22
+                            Layout.preferredWidth: addRemTxt.implicitWidth + 14
+                            radius: 11
+                            color: addRemArea.containsMouse
+                                   ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
+                                   : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
+                            border.color: Theme.accent
+                            border.width: 1
+
+                            Text {
+                                id: addRemTxt
+                                anchors.centerIn: parent
+                                text: qsTr("+ Add")
+                                color: Theme.accent
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 10
+                                font.bold: true
+                            }
+
+                            MouseArea {
+                                id: addRemArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: reminderMenuPopup.open()
+                            }
+
+                            Popup {
+                                id: reminderMenuPopup
+                                x: parent.width - width
+                                y: parent.height + 4
+                                width: 196
+                                padding: 6
+                                modal: false
+                                focus: true
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                                background: Rectangle {
+                                    radius: 8
+                                    color: Theme.surface
+                                    border.color: Theme.border
+                                    border.width: 1
+                                }
+
+                                ColumnLayout {
+                                    width: parent.width
+                                    spacing: 2
+
+                                    Repeater {
+                                        model: [
+                                            { label: qsTr("At due"), offset: 0 },
+                                            { label: qsTr("5m before"), offset: 5 },
+                                            { label: qsTr("15m before"), offset: 15 },
+                                            { label: qsTr("30m before"), offset: 30 },
+                                            { label: qsTr("1h before"), offset: 60 },
+                                            { label: qsTr("1d before"), offset: 1440 }
+                                        ]
+
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            readonly property bool offsetEnabled: Boolean(root.task && root.task.dueHasTime === true)
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 26
+                                            radius: 4
+                                            opacity: offsetEnabled ? 1.0 : 0.4
+                                            color: presetArea.containsMouse && offsetEnabled
+                                                   ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08)
+                                                   : "transparent"
+
+                                            Text {
+                                                anchors.left: parent.left
+                                                anchors.leftMargin: 8
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: modelData.label
+                                                color: Theme.foreground
+                                                font.family: "iA Writer Mono"
+                                                font.pixelSize: 11
+                                            }
+
+                                            MouseArea {
+                                                id: presetArea
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                enabled: parent.offsetEnabled
+                                                cursorShape: parent.offsetEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                onClicked: {
+                                                    TaskModel.addTaskReminderById(root.loadedTaskId, "offset", modelData.offset)
+                                                    reminderMenuPopup.close()
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        visible: !(root.task && root.task.dueHasTime === true)
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 8
+                                        Layout.rightMargin: 8
+                                        text: qsTr("Set a due time to enable offsets")
+                                        color: Theme.subtext
+                                        font.family: "iA Writer Mono"
+                                        font.pixelSize: 9
+                                        wrapMode: Text.WordWrap
+                                    }
+
+                                    SectionSeparator { Layout.fillWidth: true }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 28
+                                        radius: 4
+                                        color: absRemArea.containsMouse
+                                               ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14)
+                                               : "transparent"
+
+                                        Text {
+                                            anchors.left: parent.left
+                                            anchors.leftMargin: 8
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: qsTr("Specific date/time...")
+                                            color: Theme.accent
+                                            font.family: "iA Writer Mono"
+                                            font.pixelSize: 11
+                                        }
+
+                                        MouseArea {
+                                            id: absRemArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                reminderMenuPopup.close()
+                                                detailTimePicker.open()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            TimePickerPopup {
+                                id: detailTimePicker
+                                x: parent.width - width
+                                y: parent.height + 4
+                                onTimeSelected: function(isoTime) {
+                                    var utc = root.localIsoToUtcIso(isoTime)
+                                    if (utc !== "") {
+                                        TaskModel.addTaskReminderById(root.loadedTaskId, "absolute", 0, utc)
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: detailTimePicker.open()
-                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        visible: Boolean(root.task && root.task.reminders && root.task.reminders.length > 0)
 
-                    TimePickerPopup {
-                        id: detailTimePicker
-                        x: parent.width - width
-                        y: parent.height + 4
-                        onTimeSelected: function(isoTime) {
-                            TaskModel.updateTaskReminder(root.selectedIndex, isoTime)
+                        Repeater {
+                            model: (root.task && root.task.reminders) ? root.task.reminders : []
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                height: 22
+                                width: remChipRow.implicitWidth + 14
+                                radius: 11
+                                color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
+                                border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.4)
+                                border.width: 1
+
+                                Row {
+                                    id: remChipRow
+                                    anchors.centerIn: parent
+                                    spacing: 5
+
+                                    Text {
+                                        text: modelData.label || ""
+                                        textFormat: Text.PlainText
+                                        color: Theme.accent
+                                        font.family: "iA Writer Mono"
+                                        font.pixelSize: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+
+                                    Text {
+                                        text: "✕"
+                                        color: Theme.subtext
+                                        font.pixelSize: 9
+                                        anchors.verticalCenter: parent.verticalCenter
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            anchors.margins: -3
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: TaskModel.deleteTaskReminderById(root.loadedTaskId, modelData.id)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

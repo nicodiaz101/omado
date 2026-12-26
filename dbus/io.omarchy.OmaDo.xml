@@ -71,6 +71,8 @@
     </method>
     <method name="RequestSync">
     </method>
+    <method name="ReloadMeshState">
+    </method>
     <method name="GetUpdateStatus">
       <arg type="s" direction="out"/>
     </method>

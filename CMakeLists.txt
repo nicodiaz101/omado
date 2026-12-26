@@ -38,6 +38,9 @@ add_library(omado_lib STATIC
     src/core/Translator.cpp
     src/core/CliRunner.cpp
     src/core/UpdateService.cpp
+    src/core/WeatherService.cpp
+    src/core/SettingsBridge.cpp
+    src/models/TimelineModel.cpp
 )
 
 qt_add_resources(omado_lib "omado_i18n"
@@ -138,6 +141,11 @@ qt_add_qml_module(omado
         src/qml/components/ShortcutHelpOverlay.qml
         src/qml/components/QuickAddGuideDialog.qml
         src/qml/components/UpdateDialog.qml
+        src/qml/components/TimelineListView.qml
+        src/qml/components/TimelineEventDelegate.qml
+        src/qml/components/TimelineTaskDelegate.qml
+        src/qml/components/MeshPairingDialog.qml
+        src/qml/components/SettingsDialog.qml
     RESOURCES
         fonts/iAWriterMono-Regular.ttf
         fonts/iAWriterMono-Bold.ttf
@@ -152,7 +160,9 @@ qt_add_qml_module(omado
         icons/list.svg
         icons/omado.svg
         icons/plus.svg
+        icons/qr-code.svg
         icons/repeat.svg
+        icons/settings.svg
         icons/sparkles.svg
         icons/star.svg
         icons/star-filled.svg
@@ -160,6 +170,12 @@ qt_add_qml_module(omado
         icons/sun.svg
         icons/tasks.svg
         icons/trash.svg
+        icons/weather-cloud.svg
+        icons/weather-moon.svg
+        icons/weather-rain.svg
+        icons/weather-snow.svg
+        icons/weather-storm.svg
+        icons/weather-sun.svg
 )
 
 target_link_libraries(omado PRIVATE omado_lib Qt6::QuickControls2)

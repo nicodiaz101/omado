@@ -1006,7 +1006,7 @@ QFuture<QList<Task>> LocalRepository::fetchMyDayTasks() {
         QSqlQuery q(db);
         if (q.exec(QStringLiteral(
                 "SELECT * FROM tasks WHERE deleted_at IS NULL AND "
-                "(is_my_day = 1 OR due_at IS NOT NULL OR EXISTS "
+                "(is_my_day = 1 OR due_at IS NOT NULL OR snoozed_until IS NOT NULL OR EXISTS "
                 "(SELECT 1 FROM task_reminders r WHERE r.task_id = tasks.id AND r.deleted_at IS NULL)) "
                 "ORDER BY is_completed ASC, sort_order DESC, created_at DESC"))) {
             while (q.next()) candidates.append(mapToTask(q, db, false));
@@ -1015,7 +1015,10 @@ QFuture<QList<Task>> LocalRepository::fetchMyDayTasks() {
         const QDate today = QDate::currentDate();
         QList<Task> result;
         for (const Task &t : candidates) {
-            if (t.isMyDay || t.dueDate == today || hasActiveReminderOnDate(t, today)) {
+            if (t.isMyDay
+                || t.dueDate == today
+                || hasActiveReminderOnDate(t, today)
+                || (t.snoozedUntil.isValid() && t.snoozedUntil.toLocalTime().date() == today)) {
                 result.append(t);
             }
         }

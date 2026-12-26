@@ -13,7 +13,32 @@ Rectangle {
     color: Theme.surface
 
     property string inlineRenameId: ""
+    property string syncFeedbackText: ""
     signal requestUpdates()
+    signal requestMeshPairing()
+    signal requestSettings()
+
+    Connections {
+        target: SyncEngine
+        function onSyncFinished(success, message) {
+            if (!SyncEngine.isLinked) {
+                root.syncFeedbackText = qsTr("Local mode — no mesh linked")
+            } else if (message === "No mesh peers online") {
+                root.syncFeedbackText = qsTr("No mesh peers online")
+            } else if (success) {
+                root.syncFeedbackText = qsTr("Mesh sync complete")
+            } else {
+                root.syncFeedbackText = qsTr("Sync failed")
+            }
+            syncFeedbackTimer.restart()
+        }
+    }
+
+    Timer {
+        id: syncFeedbackTimer
+        interval: 2600
+        onTriggered: root.syncFeedbackText = ""
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -37,7 +62,7 @@ Rectangle {
             Repeater {
                 model: [
                     { id: "special-myday", name: qsTr("My Day"), icon: "sun" },
-                    { id: "special-schedule", name: qsTr("Schedule"), icon: "calendar" },
+                    { id: "special-schedule", name: qsTr("Timeline"), icon: "calendar" },
                     { id: "special-tasks", name: qsTr("Tasks"), icon: "tasks" }
                 ]
 
@@ -69,7 +94,7 @@ Rectangle {
                             Layout.fillWidth: true
                             text: {
                                 if (modelData.id === "special-myday") return qsTr("My Day")
-                                if (modelData.id === "special-schedule") return qsTr("Schedule")
+                                if (modelData.id === "special-schedule") return qsTr("Timeline")
                                 if (modelData.id === "special-tasks") return qsTr("Tasks")
                                 return modelData.name
                             }
@@ -327,7 +352,7 @@ Rectangle {
             Layout.fillWidth: true
         }
 
-        // Footer: Local-first / Mesh Sync Status & Menu
+        // Footer: P2P Mesh status (click -> MeshPairingDialog), Update dot, Sync (Ctrl+R), Settings (Ctrl+,)
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 40
@@ -335,38 +360,133 @@ Rectangle {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                spacing: 8
+                anchors.leftMargin: 14
+                anchors.rightMargin: 10
+                spacing: 6
 
-                Rectangle {
-                    Layout.preferredWidth: 8
-                    Layout.preferredHeight: 8
-                    radius: 4
-                    color: SyncEngine.isSyncing ? Theme.accent : "#4CAF50"
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    text: SyncEngine.isSyncing ? qsTr("Syncing...") : qsTr("Local · Mesh")
-                    textFormat: Text.PlainText
-                    color: Theme.foreground
-                    opacity: 0.8
-                    font.family: "iA Writer Mono"
-                    font.pixelSize: 11
-                    elide: Text.ElideRight
-                }
-
+                // Left clickable area: opens MeshPairingDialog
                 Item {
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 8
+
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            radius: 4
+                            color: SyncEngine.isSyncing
+                                   ? Theme.accent
+                                   : (SyncEngine.activePeerCount > 0 ? "#4CAF50" : Theme.border)
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: {
+                                if (SyncEngine.isSyncing) return qsTr("Syncing...")
+                                if (!SyncEngine.isLinked) return qsTr("Link P2P mesh")
+                                if (SyncEngine.activePeerCount > 0) return qsTr("Mesh: %1 active").arg(SyncEngine.activePeerCount)
+                                return qsTr("Mesh linked")
+                            }
+                            textFormat: Text.PlainText
+                            color: Theme.foreground
+                            opacity: 0.85
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    MouseArea {
+                        id: mouseAreaFooter
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.requestMeshPairing()
+                    }
+
+                    ToolTip {
+                        id: footerTip
+                        visible: mouseAreaFooter.containsMouse
+                        delay: 300
+                        text: qsTr("Manage P2P Mesh")
+                        contentItem: Text {
+                            text: footerTip.text
+                            textFormat: Text.PlainText
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 11
+                            color: Theme.foreground
+                        }
+                        background: Rectangle {
+                            color: Theme.surface
+                            border.color: Theme.border
+                            border.width: 1
+                            radius: 4
+                        }
+                    }
+                }
+
+                // Update dot if an update is ready
+                Rectangle {
+                    visible: Updater.updateAvailable
+                    Layout.preferredWidth: 7
+                    Layout.preferredHeight: 7
+                    radius: 3.5
+                    color: Theme.accent
+
+                    MouseArea {
+                        id: mouseAreaUpdateDot
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.requestUpdates()
+                    }
+
+                    ToolTip {
+                        id: updateDotTip
+                        visible: mouseAreaUpdateDot.containsMouse
+                        delay: 200
+                        text: qsTr("Update to v%1").arg(Updater.latestVersion)
+                        contentItem: Text {
+                            text: updateDotTip.text
+                            textFormat: Text.PlainText
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 11
+                            color: Theme.foreground
+                        }
+                        background: Rectangle {
+                            color: Theme.surface
+                            border.color: Theme.border
+                            border.width: 1
+                            radius: 4
+                        }
+                    }
+                }
+
+                // Sync button (Ctrl+R)
+                Item {
+                    Layout.preferredWidth: 22
+                    Layout.preferredHeight: 22
 
                     AppIcon {
+                        id: syncIcon
                         anchors.centerIn: parent
                         name: "repeat"
                         size: 13
-                        color: SyncEngine.isSyncing ? Theme.accent : Theme.foreground
-                        opacity: SyncEngine.isSyncing ? 1.0 : (mouseAreaSync.containsMouse ? 0.9 : 0.5)
+                        color: (SyncEngine.isSyncing || root.syncFeedbackText !== "") ? Theme.accent : Theme.foreground
+                        opacity: SyncEngine.isSyncing ? 1.0 : (mouseAreaSync.containsMouse ? 0.95 : 0.55)
+
+                        RotationAnimator on rotation {
+                            from: 0
+                            to: 360
+                            duration: 900
+                            loops: Animation.Infinite
+                            running: SyncEngine.isSyncing
+                            onRunningChanged: if (!running) syncIcon.rotation = 0
+                        }
                     }
 
                     MouseArea {
@@ -376,128 +496,68 @@ Rectangle {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: SyncEngine.syncNow()
                     }
-                }
-            }
 
-            MouseArea {
-                id: mouseAreaFooter
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: syncMenu.open()
-            }
-
-            Popup {
-                id: syncMenu
-                x: 8
-                y: -height - 8
-                width: root.width - 16
-                padding: 6
-                modal: false
-                focus: true
-                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-                background: Rectangle {
-                    radius: 8
-                    color: Theme.surface
-                    border.color: Theme.border
-                    border.width: 1
-                }
-
-                ColumnLayout {
-                    width: parent.width
-                    spacing: 3
-
-                    // Sync now action
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 32
-                        radius: 6
-                        color: mouseAreaMenuSync.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            spacing: 8
-
-                            AppIcon {
-                                name: "repeat"
-                                size: 14
-                                color: Theme.accent
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: qsTr("Sync now")
-                                color: Theme.foreground
-                                font.family: "iA Writer Mono"
-                                font.pixelSize: 12
-                            }
-
-                            Text {
-                                text: "Ctrl+R"
-                                color: Theme.foreground
-                                opacity: 0.4
-                                font.family: "iA Writer Mono"
-                                font.pixelSize: 10
-                            }
+                    ToolTip {
+                        id: syncTip
+                        visible: mouseAreaSync.containsMouse || root.syncFeedbackText !== ""
+                        delay: root.syncFeedbackText !== "" ? 0 : 300
+                        text: root.syncFeedbackText !== ""
+                              ? root.syncFeedbackText
+                              : qsTr("Sync with mesh peers (Ctrl+R)")
+                        contentItem: Text {
+                            text: syncTip.text
+                            textFormat: Text.PlainText
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 11
+                            color: Theme.foreground
                         }
-
-                        MouseArea {
-                            id: mouseAreaMenuSync
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                syncMenu.close()
-                                SyncEngine.syncNow()
-                            }
+                        background: Rectangle {
+                            color: Theme.surface
+                            border.color: Theme.border
+                            border.width: 1
+                            radius: 4
                         }
                     }
+                }
 
-                    // Check for updates action
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 32
-                        radius: 6
-                        color: mouseAreaMenuUpdates.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"
+                // Settings button (Ctrl+,)
+                Item {
+                    Layout.preferredWidth: 22
+                    Layout.preferredHeight: 22
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            spacing: 8
+                    AppIcon {
+                        anchors.centerIn: parent
+                        name: "settings"
+                        size: 13
+                        color: Theme.foreground
+                        opacity: mouseAreaSettings.containsMouse ? 0.95 : 0.55
+                    }
 
-                            AppIcon {
-                                name: "arrow-down-up"
-                                size: 13
-                                color: Updater.updateAvailable ? Theme.accent : Theme.foreground
-                            }
+                    MouseArea {
+                        id: mouseAreaSettings
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.requestSettings()
+                    }
 
-                            Text {
-                                Layout.fillWidth: true
-                                text: Updater.updateAvailable
-                                      ? qsTr("Update to v%1").arg(Updater.latestVersion)
-                                      : qsTr("Check for updates")
-                                textFormat: Text.PlainText
-                                color: Updater.updateAvailable ? Theme.accent : Theme.foreground
-                                font.family: "iA Writer Mono"
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
-                            }
+                    ToolTip {
+                        id: settingsTip
+                        visible: mouseAreaSettings.containsMouse
+                        delay: 300
+                        text: qsTr("Settings (Ctrl+,)")
+                        contentItem: Text {
+                            text: settingsTip.text
+                            textFormat: Text.PlainText
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 11
+                            color: Theme.foreground
                         }
-
-                        MouseArea {
-                            id: mouseAreaMenuUpdates
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                syncMenu.close()
-                                root.requestUpdates()
-                                Updater.checkForUpdates(true)
-                            }
+                        background: Rectangle {
+                            color: Theme.surface
+                            border.color: Theme.border
+                            border.width: 1
+                            radius: 4
                         }
                     }
                 }

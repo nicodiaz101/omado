@@ -536,6 +536,10 @@ bool DaemonService::UpdateSetting(const QString &key, const QString &value) {
     return ok;
 }
 
+void DaemonService::ReloadMeshState() {
+    emit ReloadMeshRequested();
+}
+
 QString DaemonService::GetUpdateStatus() {
     if (m_updateService) {
         return m_updateService->statusJson();

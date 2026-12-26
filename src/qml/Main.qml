@@ -5,6 +5,7 @@ import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
 import OmaDo.Sync 1.0
 import OmaDo.Updater 1.0
+import OmaDo.Weather 1.0
 import "components"
 
 ApplicationWindow {
@@ -18,6 +19,11 @@ ApplicationWindow {
 
     color: Theme.background
 
+    onActiveChanged: {
+        Weather.setWindowActive(window.active)
+        TimelineModel.setWindowActive(window.active)
+    }
+
     ShortcutHelpOverlay {
         id: helpOverlay
     }
@@ -28,6 +34,19 @@ ApplicationWindow {
 
     UpdateDialog {
         id: updateDialog
+    }
+
+    MeshPairingDialog {
+        id: meshPairingDialog
+    }
+
+    SettingsDialog {
+        id: settingsDialog
+        onOpenMeshRequested: meshPairingDialog.open()
+        onOpenUpdatesRequested: {
+            updateDialog.open()
+            Updater.checkForUpdates(true)
+        }
     }
 
     Rectangle {
@@ -43,6 +62,8 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 Layout.preferredWidth: 240
                 onRequestUpdates: updateDialog.open()
+                onRequestMeshPairing: meshPairingDialog.open()
+                onRequestSettings: settingsDialog.open()
             }
 
             Rectangle {
@@ -63,7 +84,8 @@ ApplicationWindow {
 
     function isTextEntryFocused() {
         if (helpOverlay.visible || quickAddGuideDialog.visible ||
-            updateDialog.visible) {
+            updateDialog.visible || meshPairingDialog.visible ||
+            settingsDialog.visible) {
             return true
         }
         if (!window.activeFocusItem) return false
@@ -75,6 +97,11 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+R"
         onActivated: SyncEngine.syncNow()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+,"
+        onActivated: settingsDialog.open()
     }
 
     Shortcut {
@@ -101,6 +128,14 @@ ApplicationWindow {
             }
             if (updateDialog.visible) {
                 updateDialog.close()
+                return
+            }
+            if (meshPairingDialog.visible) {
+                meshPairingDialog.close()
+                return
+            }
+            if (settingsDialog.visible) {
+                settingsDialog.close()
                 return
             }
             if (TaskModel.selectedIndex >= 0) {

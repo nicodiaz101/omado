@@ -88,11 +88,24 @@ public:
     Q_INVOKABLE void toggleStep(int row, int stepIndex);
     Q_INVOKABLE void deleteStep(int row, int stepIndex);
 
+    // Helpers v3 para TimelineModel y TaskDetail (due_at + due_has_time + múltiples recordatorios + snooze)
+    Q_INVOKABLE void selectTaskById(const QString &taskId);
+    Q_INVOKABLE void toggleTaskCompletionById(const QString &taskId);
+    Q_INVOKABLE void toggleTaskImportanceById(const QString &taskId);
+    Q_INVOKABLE void updateTaskDueAtById(const QString &taskId, const QString &dueAt, bool dueHasTime);
+    Q_INVOKABLE void addTaskReminderById(const QString &taskId,
+                                         const QString &reminderType,
+                                         int offsetMinutes,
+                                         const QString &absoluteIsoUtc = QString());
+    Q_INVOKABLE void deleteTaskReminderById(const QString &taskId, const QString &reminderId);
+    Q_INVOKABLE void clearTaskSnoozeById(const QString &taskId);
+
     Q_INVOKABLE void launchOmarchyAgent(const QString &prompt = QString());
     Q_INVOKABLE bool configureHyprlandShortcut(const QString &shortcut = QStringLiteral("SUPER + ALT + T"));
     Q_INVOKABLE bool isHyprlandShortcutConfigured() const;
     Q_INVOKABLE QString configuredHyprlandShortcut() const;
     Q_INVOKABLE void copyToClipboard(const QString &text);
+    Q_INVOKABLE QString readClipboardText() const;
     Q_INVOKABLE QStringList extractSafeUrls(const QString &text) const;
     Q_INVOKABLE bool openExternalUrl(const QString &rawUrl) const;
     Q_INVOKABLE QVariantMap taskSnapshotForSnooze(const QString &taskId) const;

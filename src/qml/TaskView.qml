@@ -3,6 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import OmaDo.Theme 1.0
 import OmaDo.Models 1.0
+import OmaDo.Weather 1.0
+import OmaDo.Updater 1.0
 import "components"
 
 Item {
@@ -11,10 +13,29 @@ Item {
     signal openQuickAddGuide()
 
     property alias inputBar: inputBar
+    readonly property bool isTimelineView: TaskModel.currentListId === "special-myday"
+                                           || TaskModel.currentListId === "special-schedule"
+
+    function syncTimelineMode() {
+        TimelineModel.hideCompleted = TaskModel.hideCompleted
+        if (TaskModel.currentListId === "special-schedule") {
+            TimelineModel.mode = TimelineModel.FullTimeline
+        } else if (TaskModel.currentListId === "special-myday") {
+            TimelineModel.mode = TimelineModel.MyDayOnly
+        }
+    }
+
+    Connections {
+        target: TaskModel
+        function onCurrentListIdChanged() { root.syncTimelineMode() }
+        function onHideCompletedChanged() { TimelineModel.hideCompleted = TaskModel.hideCompleted }
+    }
+
+    Component.onCompleted: syncTimelineMode()
 
     function getListTitle() {
         if (TaskModel.currentListId === "special-myday") return qsTr("My Day")
-        if (TaskModel.currentListId === "special-schedule") return qsTr("Schedule")
+        if (TaskModel.currentListId === "special-schedule") return qsTr("Timeline")
         if (TaskModel.currentListId === "special-tasks") return qsTr("Tasks")
         
         var name = TaskListModel.getListName(TaskModel.currentListId)
@@ -73,6 +94,120 @@ Item {
                         }
 
                         Item { Layout.fillWidth: true }
+
+                        // Discreet restart pill after silent/verified update installation
+                        Rectangle {
+                            id: restartPill
+                            visible: Updater.state === "installed_restart_required"
+                            implicitHeight: 24
+                            implicitWidth: restartPillTxt.implicitWidth + 16
+                            Layout.preferredHeight: implicitHeight
+                            Layout.preferredWidth: implicitWidth
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 12
+                            color: restartPillArea.containsMouse
+                                   ? Qt.darker(Theme.accent, 1.1)
+                                   : Theme.accent
+
+                            Text {
+                                id: restartPillTxt
+                                anchors.centerIn: parent
+                                text: qsTr("v%1 installed — Restart").arg(Updater.latestVersion !== "" ? Updater.latestVersion : Updater.currentVersion)
+                                textFormat: Text.PlainText
+                                color: Theme.background
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 10
+                                font.bold: true
+                            }
+
+                            MouseArea {
+                                id: restartPillArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: Updater.restartApp()
+                            }
+                        }
+
+                        // Native Weather Chip (only in My Day / Timeline when enabled & cached/fetched)
+                        Rectangle {
+                            id: weatherChip
+                            visible: root.isTimelineView && Weather.enabled && Weather.available
+                            implicitHeight: 24
+                            implicitWidth: weatherRow.implicitWidth + 14
+                            Layout.preferredHeight: implicitHeight
+                            Layout.preferredWidth: implicitWidth
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 12
+                            color: weatherArea.containsMouse
+                                   ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08)
+                                   : Qt.rgba(Theme.border.r, Theme.border.g, Theme.border.b, 0.25)
+                            border.color: Theme.border
+                            border.width: 1
+
+                            Row {
+                                id: weatherRow
+                                anchors.centerIn: parent
+                                spacing: 5
+
+                                AppIcon {
+                                    name: Weather.iconName
+                                    size: 13
+                                    color: Theme.accent
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                Text {
+                                    text: Weather.tempCurrent + Weather.effectiveUnit
+                                    textFormat: Text.PlainText
+                                    color: Theme.foreground
+                                    font.family: "iA Writer Mono"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                Text {
+                                    text: Weather.tempMax + "°/" + Weather.tempMin + "°"
+                                    textFormat: Text.PlainText
+                                    color: Theme.subtext
+                                    font.family: "iA Writer Mono"
+                                    font.pixelSize: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+
+                            MouseArea {
+                                id: weatherArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: Weather.refresh(true)
+                            }
+
+                            ToolTip {
+                                id: weatherTip
+                                visible: weatherArea.containsMouse
+                                delay: 300
+                                text: (Weather.locationName !== "" ? Weather.locationName + " · " : "")
+                                      + qsTr("Feels like %1%2").arg(Weather.tempApparent).arg(Weather.effectiveUnit)
+                                      + " (" + Weather.tempMax + "° / " + Weather.tempMin + "°)"
+
+                                contentItem: Text {
+                                    text: weatherTip.text
+                                    textFormat: Text.PlainText
+                                    font.family: "iA Writer Mono"
+                                    font.pixelSize: 11
+                                    color: Theme.foreground
+                                }
+                                background: Rectangle {
+                                    color: Theme.surface
+                                    border.color: Theme.border
+                                    border.width: 1
+                                    radius: 4
+                                }
+                            }
+                        }
 
                         // Overdue Suggestions Button (visible in My Day when overdueCount > 0)
                         Rectangle {
@@ -195,9 +330,10 @@ Item {
                             }
                         }
 
-                        // Sort Button: Order by due date / reminder
+                        // Sort Button: Order by due date / reminder (hidden in chronological Timeline/My Day)
                         Rectangle {
                             id: sortToggleBtn
+                            visible: !root.isTimelineView
                             implicitHeight: 22
                             implicitWidth: 22
                             Layout.preferredHeight: implicitHeight
@@ -315,7 +451,10 @@ Item {
                             Text {
                                 id: countText
                                 anchors.centerIn: parent
-                                text: TaskModel.count + (TaskModel.count === 1 ? " " + qsTr("task") : " " + qsTr("tasks"))
+                                text: {
+                                    var n = root.isTimelineView ? TimelineModel.taskCount : TaskModel.count
+                                    return n + (n === 1 ? " " + qsTr("task") : " " + qsTr("tasks"))
+                                }
                                 color: Theme.foreground
                                 opacity: 0.7
                                 font.family: "iA Writer Mono"
@@ -330,9 +469,21 @@ Item {
                     }
                 }
 
-                // Tasks List
+                // Timeline View (My Day & Timeline)
+                TimelineListView {
+                    id: timelineView
+                    visible: root.isTimelineView
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Layout.bottomMargin: 8
+                }
+
+                // Classic Tasks List (Tasks & Custom Lists)
                 ListView {
                     id: listView
+                    visible: !root.isTimelineView
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.leftMargin: 12
@@ -344,32 +495,6 @@ Item {
 
                     model: TaskModel
                     delegate: TaskDelegate {}
-
-                    section.property: TaskModel.currentListId === "special-schedule" ? "dueDate" : ""
-                    section.criteria: ViewSection.FullString
-                    section.delegate: Item {
-                        width: listView.width
-                        height: 28
-
-                        Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: {
-                                var todayIso = Qt.formatDate(new Date(), "yyyy-MM-dd")
-                                var tom = new Date()
-                                tom.setDate(tom.getDate() + 1)
-                                var tomIso = Qt.formatDate(tom, "yyyy-MM-dd")
-                                if (section === todayIso) return qsTr("Today") + " — " + section
-                                if (section === tomIso) return qsTr("Tomorrow") + " — " + section
-                                return section
-                            }
-                            color: Theme.subtext
-                            font.family: "iA Writer Mono"
-                            font.pixelSize: 11
-                            font.bold: true
-                        }
-                    }
 
                     // Empty state placeholder
                     Column {

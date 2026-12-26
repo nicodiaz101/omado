@@ -2,11 +2,16 @@
 #include "KeychainStore.h"
 #include "../models/LocalRepository.h"
 
+#include <QClipboard>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDebug>
 #include <QFutureWatcher>
+#include <QGuiApplication>
 #include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAddressEntry>
 #include <QNetworkInterface>
 #include <QPointer>
@@ -57,7 +62,7 @@ void SyncEngine::setKeychainStore(KeychainStore *keychain) {
 void SyncEngine::initializeMesh(const QString &pendingIdentityPrivKeyB64,
                                 quint16 preferredPort,
                                 bool enableDiscovery) {
-    if (!m_isDaemonMode || !m_repo) return;
+    if (!m_repo) return;
     m_preferredPort = preferredPort;
     m_enableDiscovery = enableDiscovery;
 
@@ -77,15 +82,30 @@ void SyncEngine::initializeMesh(const QString &pendingIdentityPrivKeyB64,
         MeshCrypto::fromBase64UrlNoPad(info.identityPubKey, guard->m_identityPubKey32, MeshCrypto::kEd25519PubKeySize);
 
         guard->refreshKnownPeerCount();
-        guard->m_compactionTimer->start(kCompactionIntervalMs);
-        QTimer::singleShot(2500, guard.data(), &SyncEngine::runTombstoneCompaction);
+        if (guard->m_isDaemonMode) {
+            guard->m_compactionTimer->start(kCompactionIntervalMs);
+            QTimer::singleShot(2500, guard.data(), &SyncEngine::runTombstoneCompaction);
+        } else {
+            guard->pollRemoteMeshStatus();
+        }
 
         if (!guard->m_testModeOverride) {
-            guard->loadKeychainAndStart(pendingIdentityPrivKeyB64, preferredPort, enableDiscovery);
+            guard->loadKeychainAndStart(pendingIdentityPrivKeyB64, preferredPort,
+                                        guard->m_isDaemonMode ? enableDiscovery : false);
         }
         emit guard->meshStateChanged();
     });
     watcher->setFuture(m_repo->fetchLocalDevice());
+}
+
+void SyncEngine::reloadCredentialsFromStore() {
+    if (!m_isDaemonMode || !m_repo || m_testModeOverride) return;
+    stopNetworkServices();
+    m_groupMasterKey.cleanse();
+    m_authKey32.cleanse();
+    m_meshGroupId.clear();
+    m_mdnsGroupHint.clear();
+    initializeMesh(QString(), m_preferredPort, m_enableDiscovery);
 }
 
 void SyncEngine::loadKeychainAndStart(const QString &pendingPrivB64,
@@ -166,7 +186,10 @@ void SyncEngine::activateLoadedCredentials(quint16 preferredPort, bool enableDis
         m_repo->updateLocalDeviceMeshGroup(m_meshGroupId);
     }
 
-    startNetworkServices(preferredPort, enableDiscovery);
+    if (m_isDaemonMode) {
+        startNetworkServices(preferredPort, enableDiscovery);
+    }
+    m_qrVersion++;
     emit meshStateChanged();
 }
 
@@ -222,6 +245,7 @@ void SyncEngine::onRemoteSyncFinished(bool success, const QString &message) {
     }
     emit syncStatusChanged();
     emit syncFinished(success, message);
+    refreshMeshStatus();
 }
 
 void SyncEngine::startPeriodicSync(int intervalMs) {
@@ -270,17 +294,111 @@ void SyncEngine::refreshKnownPeerCount() {
         watcher->deleteLater();
         if (!guard) return;
         int count = 0;
+        QVariantList nextList;
         for (const MeshPeerInfo &p : peers) {
-            if (!p.isRevoked && (guard->m_meshGroupId.isEmpty() || p.meshGroupId == guard->m_meshGroupId)) {
+            if (!guard->m_meshGroupId.isEmpty() && p.meshGroupId != guard->m_meshGroupId) {
+                continue;
+            }
+            if (!p.isRevoked) {
                 count++;
             }
+            nextList.append(QVariantMap{
+                {QStringLiteral("deviceId"), p.deviceId},
+                {QStringLiteral("deviceName"), p.deviceName},
+                {QStringLiteral("deviceType"), p.deviceType},
+                {QStringLiteral("lastIp"), p.lastIp},
+                {QStringLiteral("lastPort"), p.lastPort},
+                {QStringLiteral("lastSeenAt"),
+                 p.lastSeenAt.isValid() ? p.lastSeenAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")) : QString()},
+                {QStringLiteral("lastSyncAt"),
+                 p.lastSyncAt.isValid() ? p.lastSyncAt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")) : QString()},
+                {QStringLiteral("isRevoked"), p.isRevoked},
+                {QStringLiteral("contractVersion"), p.contractVersion}
+            });
         }
-        if (guard->m_knownPeerCount != count) {
-            guard->m_knownPeerCount = count;
-            emit guard->peersChanged();
-        }
+        guard->m_knownPeerCount = count;
+        guard->m_peersList = nextList;
+        emit guard->peersChanged();
     });
-    watcher->setFuture(m_repo->fetchMeshPeers(false));
+    watcher->setFuture(m_repo->fetchMeshPeers(true));
+}
+
+void SyncEngine::refreshMeshStatus() {
+    refreshKnownPeerCount();
+    if (!m_isDaemonMode && !QStandardPaths::isTestModeEnabled()) {
+        pollRemoteMeshStatus();
+    }
+}
+
+void SyncEngine::pollRemoteMeshStatus() {
+    if (m_isDaemonMode || QStandardPaths::isTestModeEnabled()) return;
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) return;
+
+    QDBusMessage call = QDBusMessage::createMethodCall(
+        QStringLiteral("io.omarchy.OmaDo"),
+        QStringLiteral("/io/omarchy/OmaDo"),
+        QStringLiteral("io.omarchy.OmaDo"),
+        QStringLiteral("GetMeshStatus"));
+    QDBusMessage reply = bus.call(call, QDBus::Block, 500);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty()) {
+        return;
+    }
+    const QJsonObject obj = QJsonDocument::fromJson(reply.arguments().first().toString().toUtf8()).object();
+    const quint16 nextPort = static_cast<quint16>(obj.value(QStringLiteral("listenPort")).toInt(0));
+    const int nextActive = obj.value(QStringLiteral("activePeerCount")).toInt(0);
+    const bool nextDisc = obj.value(QStringLiteral("discoveryAvailable")).toBool(false);
+    const bool nextSyncing = obj.value(QStringLiteral("isSyncing")).toBool(false);
+    const QString lastSyncIso = obj.value(QStringLiteral("lastSyncedAt")).toString();
+
+    const bool stateDiff = (nextPort != m_remoteListenPort) || (nextDisc != m_remoteDiscoveryAvailable);
+    const bool peersDiff = (nextActive != m_remoteActivePeerCount);
+    m_remoteListenPort = nextPort;
+    m_remoteActivePeerCount = nextActive;
+    m_remoteDiscoveryAvailable = nextDisc;
+    if (m_isSyncing != nextSyncing) {
+        m_isSyncing = nextSyncing;
+        emit syncStatusChanged();
+    }
+    if (!lastSyncIso.isEmpty()) {
+        QDateTime dt = QDateTime::fromString(lastSyncIso, Qt::ISODateWithMs);
+        if (!dt.isValid()) dt = QDateTime::fromString(lastSyncIso, Qt::ISODate);
+        if (dt.isValid() && dt.toUTC() != m_lastSyncedAt) {
+            m_lastSyncedAt = dt.toUTC();
+            emit lastSyncedAtChanged();
+        }
+    }
+    if (stateDiff) {
+        m_qrVersion++;
+        emit meshStateChanged();
+    }
+    if (peersDiff) emit peersChanged();
+}
+
+void SyncEngine::notifyDaemonReloadMesh() {
+    if (m_isDaemonMode || QStandardPaths::isTestModeEnabled()) return;
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) return;
+    QDBusMessage call = QDBusMessage::createMethodCall(
+        QStringLiteral("io.omarchy.OmaDo"),
+        QStringLiteral("/io/omarchy/OmaDo"),
+        QStringLiteral("io.omarchy.OmaDo"),
+        QStringLiteral("ReloadMeshState"));
+    bus.send(call);
+}
+
+void SyncEngine::setMeshError(const QString &err) {
+    if (m_meshError == err) return;
+    m_meshError = err;
+    emit meshErrorChanged();
+}
+
+QString SyncEngine::readClipboardText() const {
+    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        return QString();
+    }
+    QClipboard *cb = QGuiApplication::clipboard();
+    return cb ? cb->text() : QString();
 }
 
 void SyncEngine::startNetworkServices(quint16 preferredPort, bool enableDiscovery) {
@@ -714,22 +832,39 @@ void SyncEngine::finishSyncRunIfIdle(bool success, const QString &message) {
 
 void SyncEngine::createMeshGroup(const QString &deviceName) {
     if (!m_repo) return;
+    setMeshError(QString());
     if (!deviceName.trimmed().isEmpty()) {
         m_deviceName = deviceName.trimmed();
-        m_repo->updateLocalDeviceName(m_deviceName);
+        m_repo->updateLocalDeviceName(m_deviceName).waitForFinished();
     }
     m_groupMasterKey = MeshCrypto::generateGroupMasterKey();
     const QString gkB64 = MeshCrypto::toBase64UrlNoPad(m_groupMasterKey.data);
     m_repo->clearMeshPeers().waitForFinished();
     if (m_keychain && !m_testModeOverride) {
-        m_keychain->writeKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey), gkB64);
+        QPointer<SyncEngine> guard(this);
+        m_keychain->writeKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey), gkB64,
+                             [guard](bool ok, const QString &err) {
+            if (!guard) return;
+            if (!ok) {
+                guard->setMeshError(err);
+                return;
+            }
+            guard->notifyDaemonReloadMesh();
+            if (!guard->m_isDaemonMode) {
+                guard->refreshMeshStatus();
+            }
+        });
     }
     activateLoadedCredentials(m_preferredPort, m_enableDiscovery);
 }
 
 bool SyncEngine::joinMeshFromUri(const QString &uri, QString *errorOut) {
+    setMeshError(QString());
     MeshCrypto::JoinUriParams params;
     if (!MeshCrypto::parseJoinUri(uri, params, errorOut)) {
+        if (errorOut && !errorOut->isEmpty()) {
+            setMeshError(*errorOut);
+        }
         return false;
     }
 
@@ -739,17 +874,39 @@ bool SyncEngine::joinMeshFromUri(const QString &uri, QString *errorOut) {
         m_repo->clearMeshPeers().waitForFinished();
     }
     if (m_keychain && !m_testModeOverride) {
-        m_keychain->writeKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey), gkB64);
+        QPointer<SyncEngine> guard(this);
+        m_keychain->writeKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey), gkB64,
+                             [guard](bool ok, const QString &err) {
+            if (!guard) return;
+            if (!ok) {
+                guard->setMeshError(err);
+                return;
+            }
+            guard->notifyDaemonReloadMesh();
+            if (!guard->m_isDaemonMode) {
+                guard->refreshMeshStatus();
+            }
+        });
     }
     activateLoadedCredentials(m_preferredPort, m_enableDiscovery);
 
-    if (!params.ip.isEmpty() && params.port > 0) {
+    if (m_isDaemonMode && !params.ip.isEmpty() && params.port > 0) {
         dialPeerNow(params.ip, params.port, params.deviceId);
     }
     return true;
 }
 
+bool SyncEngine::joinMesh(const QString &uri) {
+    QString err;
+    const bool ok = joinMeshFromUri(uri, &err);
+    if (!ok && !err.isEmpty()) {
+        setMeshError(err);
+    }
+    return ok;
+}
+
 void SyncEngine::leaveMeshGroup() {
+    setMeshError(QString());
     stopNetworkServices();
     m_groupMasterKey.cleanse();
     m_authKey32.cleanse();
@@ -760,9 +917,16 @@ void SyncEngine::leaveMeshGroup() {
         m_repo->clearMeshPeers();
     }
     if (m_keychain && !m_testModeOverride) {
-        m_keychain->deleteKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey));
+        QPointer<SyncEngine> guard(this);
+        m_keychain->deleteKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey),
+                              [guard](bool) {
+            if (!guard) return;
+            guard->notifyDaemonReloadMesh();
+        });
     }
     m_knownPeerCount = 0;
+    m_peersList.clear();
+    m_qrVersion++;
     emit peersChanged();
     emit meshStateChanged();
 }
@@ -770,13 +934,16 @@ void SyncEngine::leaveMeshGroup() {
 QString SyncEngine::generateJoinUri(const QString &preferredIp) const {
     if (!isLinked()) return QString();
     const QString ip = preferredIp.trimmed().isEmpty() ? pickBestLanIpv4() : preferredIp.trimmed();
-    return MeshCrypto::buildJoinUri(m_groupMasterKey.data, ip, m_listenPort, m_deviceId, m_deviceName);
+    const quint16 effectivePort = m_listenPort > 0
+        ? m_listenPort
+        : (m_remoteListenPort > 0 ? m_remoteListenPort : kDefaultMeshPort);
+    return MeshCrypto::buildJoinUri(m_groupMasterKey.data, ip, effectivePort, m_deviceId, m_deviceName);
 }
 
 void SyncEngine::revokePeer(const QString &deviceId, bool revoked) {
     const QString normalized = deviceId.trimmed().toLower();
     if (m_repo) {
-        m_repo->revokeMeshPeer(normalized, revoked);
+        m_repo->revokeMeshPeer(normalized, revoked).waitForFinished();
     }
     if (revoked) {
         cancelTieBreakTimer(normalized);
@@ -784,6 +951,7 @@ void SyncEngine::revokePeer(const QString &deviceId, bool revoked) {
             session->abortWithError(QStringLiteral("ERR_PEER_REVOKED"), true);
         }
     }
+    notifyDaemonReloadMesh();
     refreshKnownPeerCount();
 }
 

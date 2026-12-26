@@ -27,6 +27,10 @@ class SyncEngine : public QObject {
     Q_PROPERTY(int activePeerCount READ activePeerCount NOTIFY peersChanged)
     Q_PROPERTY(int knownPeerCount READ knownPeerCount NOTIFY peersChanged)
     Q_PROPERTY(bool discoveryAvailable READ discoveryAvailable NOTIFY meshStateChanged)
+    Q_PROPERTY(QVariantList peers READ peers NOTIFY peersChanged)
+    Q_PROPERTY(QString joinUri READ joinUri NOTIFY meshStateChanged)
+    Q_PROPERTY(int qrVersion READ qrVersion NOTIFY meshStateChanged)
+    Q_PROPERTY(QString meshError READ meshError NOTIFY meshErrorChanged)
 
 public:
     static constexpr quint16 kDefaultMeshPort = 47831;
@@ -52,9 +56,13 @@ public:
     QString deviceId() const { return m_deviceId; }
     QString deviceName() const { return m_deviceName; }
     quint16 listenPort() const { return m_listenPort; }
-    int activePeerCount() const { return m_discoveredPeers.size(); }
+    int activePeerCount() const { return m_isDaemonMode ? m_discoveredPeers.size() : m_remoteActivePeerCount; }
     int knownPeerCount() const { return m_knownPeerCount; }
-    bool discoveryAvailable() const { return m_discovery && m_discovery->isAvailable(); }
+    bool discoveryAvailable() const { return m_isDaemonMode ? (m_discovery && m_discovery->isAvailable()) : m_remoteDiscoveryAvailable; }
+    QVariantList peers() const { return m_peersList; }
+    QString joinUri() const { return generateJoinUri(); }
+    int qrVersion() const { return m_qrVersion; }
+    QString meshError() const { return m_meshError; }
 
     Q_INVOKABLE void syncNow();
     Q_INVOKABLE void scheduleSync(int delayMs = 500);
@@ -62,14 +70,20 @@ public:
     void stopPeriodicSync();
 
     // Operaciones de grupo de malla P2P E2E
-    void createMeshGroup(const QString &deviceName = QString());
-    bool joinMeshFromUri(const QString &uri, QString *errorOut = nullptr);
-    void leaveMeshGroup();
-    QString generateJoinUri(const QString &preferredIp = QString()) const;
-    void syncWithPeer(const QString &ip, quint16 port, const QString &expectedPeerId = QString());
-    void revokePeer(const QString &deviceId, bool revoked = true);
+    Q_INVOKABLE void createMeshGroup(const QString &deviceName = QString());
+    bool joinMeshFromUri(const QString &uri, QString *errorOut);
+    Q_INVOKABLE bool joinMesh(const QString &uri);
+    Q_INVOKABLE void leaveMeshGroup();
+    Q_INVOKABLE QString generateJoinUri(const QString &preferredIp = QString()) const;
+    Q_INVOKABLE void syncWithPeer(const QString &ip, quint16 port, const QString &expectedPeerId = QString());
+    Q_INVOKABLE void revokePeer(const QString &deviceId, bool revoked = true);
+    Q_INVOKABLE void refreshMeshStatus();
+    Q_INVOKABLE QString readClipboardText() const;
     void notifyLocalDataChanged();
     void refreshKnownPeerCount();
+
+public slots:
+    void reloadCredentialsFromStore();
 
     // Simulación directa de descubrimiento mDNS / hooks estrictamente limitados a test mode
     void setMeshCredentialsForTesting(const QByteArray &groupKey32,
@@ -84,6 +98,7 @@ signals:
     void syncStarted();
     void syncFinished(bool success, const QString &message);
     void meshStateChanged();
+    void meshErrorChanged();
     void peersChanged();
     void remoteDataApplied(int appliedCount);
     void peerRejected(const QString &peerDeviceId, const QString &errorCode);
@@ -119,6 +134,9 @@ private:
     void dialPeerNow(const QString &ip, quint16 port, const QString &expectedPeerId = QString());
     void loadKeychainAndStart(const QString &pendingPrivB64, quint16 preferredPort, bool enableDiscovery);
     void activateLoadedCredentials(quint16 preferredPort, bool enableDiscovery);
+    void notifyDaemonReloadMesh();
+    void pollRemoteMeshStatus();
+    void setMeshError(const QString &err);
     static QString pickBestLanIpv4();
 
     LocalRepository               *m_repo = nullptr;
@@ -135,7 +153,13 @@ private:
     bool                           m_enableDiscovery = true;
     quint16                        m_preferredPort = kDefaultMeshPort;
     quint16                        m_listenPort = 0;
+    quint16                        m_remoteListenPort = 0;
+    int                            m_remoteActivePeerCount = 0;
+    bool                           m_remoteDiscoveryAvailable = false;
     int                            m_knownPeerCount = 0;
+    int                            m_qrVersion = 0;
+    QString                        m_meshError;
+    QVariantList                   m_peersList;
     int                            m_batchAppliedTotal = 0;
     bool                           m_batchHadFailure = false;
     QString                        m_lastFailureMessage;

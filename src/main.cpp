@@ -4,10 +4,14 @@
 #include "core/ReminderService.h"
 #include "core/DaemonService.h"
 #include "core/KeychainStore.h"
+#include "core/QrImageProvider.h"
+#include "core/SettingsBridge.h"
 #include "core/SyncEngine.h"
+#include "core/WeatherService.h"
 #include "models/LocalRepository.h"
 #include "models/TaskListModel.h"
 #include "models/TaskModel.h"
+#include "models/TimelineModel.h"
 #include "core/Translator.h"
 #include "core/CliRunner.h"
 #include "core/UpdateService.h"
@@ -221,6 +225,7 @@ int main(int argc, char *argv[])
         DaemonService daemonService(&repo);
         daemonService.setSyncEngine(&syncEngine);
         UpdateService updateService(&syncEngine);
+        updateService.setRepository(&repo);
         daemonService.setUpdateService(&updateService);
         QObject::connect(&reminderService, &ReminderService::reminderActionProcessed,
                          &daemonService, [&daemonService, &syncEngine](const QString &taskId, const QString &actionKey) {
@@ -236,6 +241,7 @@ int main(int argc, char *argv[])
         });
         QObject::connect(&daemonService, &DaemonService::SyncRequested, &syncEngine, &SyncEngine::syncNow);
         QObject::connect(&daemonService, &DaemonService::SyncScheduled, &syncEngine, &SyncEngine::scheduleSync);
+        QObject::connect(&daemonService, &DaemonService::ReloadMeshRequested, &syncEngine, &SyncEngine::reloadCredentialsFromStore);
         QObject::connect(&syncEngine, &SyncEngine::syncStarted, &daemonService, &DaemonService::SyncStarted);
         QObject::connect(&syncEngine, &SyncEngine::syncFinished, &daemonService, [&daemonService](bool success, const QString &message) {
             emit daemonService.SyncFinished(success, message);
@@ -287,30 +293,55 @@ int main(int argc, char *argv[])
         qWarning() << "No se pudo inicializar la base de datos";
         return 1;
     }
+    QString pendingPriv;
+    KeychainStore *keychain = nullptr;
     if (!QStandardPaths::isTestModeEnabled()) {
-        const QString pendingPriv = db->takePendingIdentityPrivKeyBase64Url();
-        if (!pendingPriv.isEmpty()) {
-            auto *keychain = new KeychainStore(&app);
-            keychain->writeKey(QLatin1String(KeychainStore::kKeyDeviceIdentityPrivKey), pendingPriv);
-        }
+        pendingPriv = db->takePendingIdentityPrivKeyBase64Url();
+        keychain = new KeychainStore(&app);
     }
 
     LocalRepository *repo = new LocalRepository(&app);
 
     SyncEngine *syncEngine = new SyncEngine(repo, false, &app);
+    if (keychain) {
+        syncEngine->setKeychainStore(keychain);
+    }
+
+    WeatherService *weatherService = new WeatherService(repo, &app);
+    SettingsBridge *settingsBridge = new SettingsBridge(repo, &app);
+    TimelineModel *timelineModel = new TimelineModel(repo, &app);
+    timelineModel->setWeatherService(weatherService);
 
     TaskListModel *listModel = new TaskListModel(repo, syncEngine, &app);
     TaskModel *taskModel = new TaskModel(repo, syncEngine, &app);
+
+    QTimer *timelineDebounce = new QTimer(&app);
+    timelineDebounce->setSingleShot(true);
+    timelineDebounce->setInterval(60);
+    QObject::connect(timelineDebounce, &QTimer::timeout, timelineModel, &TimelineModel::reload);
+    auto scheduleTimelineReload = [timelineDebounce]() {
+        if (!timelineDebounce->isActive()) {
+            timelineDebounce->start();
+        }
+    };
 
     QObject::connect(listModel, &QAbstractItemModel::modelReset, taskModel, &TaskModel::refreshCachedLists);
     QObject::connect(listModel, &QAbstractItemModel::rowsInserted, taskModel, &TaskModel::refreshCachedLists);
     QObject::connect(listModel, &QAbstractItemModel::rowsRemoved, taskModel, &TaskModel::refreshCachedLists);
     QObject::connect(listModel, &QAbstractItemModel::dataChanged, taskModel, &TaskModel::refreshCachedLists);
 
-    QObject::connect(syncEngine, &SyncEngine::syncFinished, listModel, [listModel, taskModel](bool ok, const QString &) {
+    QObject::connect(taskModel, &QAbstractItemModel::modelReset, timelineDebounce, scheduleTimelineReload);
+    QObject::connect(taskModel, &QAbstractItemModel::rowsInserted, timelineDebounce, scheduleTimelineReload);
+    QObject::connect(taskModel, &QAbstractItemModel::rowsRemoved, timelineDebounce, scheduleTimelineReload);
+    QObject::connect(taskModel, &QAbstractItemModel::dataChanged, timelineDebounce, scheduleTimelineReload);
+    QObject::connect(taskModel, &TaskModel::taskPersisted, timelineDebounce, scheduleTimelineReload);
+    QObject::connect(taskModel, &TaskModel::snoozeSaved, timelineDebounce, scheduleTimelineReload);
+
+    QObject::connect(syncEngine, &SyncEngine::syncFinished, listModel, [listModel, taskModel, timelineDebounce](bool ok, const QString &) {
         if (ok) {
             listModel->loadLists();
             taskModel->loadTasks();
+            timelineDebounce->start();
         }
     });
 
@@ -334,16 +365,32 @@ int main(int argc, char *argv[])
             dbusBridge,
             SLOT(onTasksChanged(QString,QDBusMessage))
         );
+        bus.connect(
+            QString(),
+            QStringLiteral("/io/omarchy/OmaDo"),
+            QStringLiteral("io.omarchy.OmaDo"),
+            QStringLiteral("SettingChanged"),
+            weatherService,
+            SLOT(reloadSettings())
+        );
     }
 
     qmlRegisterSingletonInstance("OmaDo.Models", 1, 0, "TaskListModel", listModel);
     qmlRegisterSingletonInstance("OmaDo.Models", 1, 0, "TaskModel", taskModel);
+    qmlRegisterSingletonInstance("OmaDo.Models", 1, 0, "TimelineModel", timelineModel);
     qmlRegisterSingletonInstance("OmaDo.Sync", 1, 0, "SyncEngine", syncEngine);
+    qmlRegisterSingletonInstance("OmaDo.Weather", 1, 0, "Weather", weatherService);
+    qmlRegisterSingletonInstance("OmaDo.Settings", 1, 0, "Settings", settingsBridge);
 
     UpdateService *updateService = new UpdateService(syncEngine, &app);
+    updateService->setRepository(repo);
     qmlRegisterSingletonInstance("OmaDo.Updater", 1, 0, "Updater", updateService);
     if (!isQuickAdd && !isSnooze) {
         updateService->startPeriodicChecks(15'000, 43'200'000);
+        syncEngine->initializeMesh(pendingPriv, SyncEngine::kDefaultMeshPort, false);
+        weatherService->start();
+        settingsBridge->reload();
+        timelineModel->reload();
     }
 
     ThemeReader *themeReader = new ThemeReader(&app);
@@ -352,6 +399,20 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine engine;
     engine.addImportPath(":/");
     engine.addImportPath(":/qt/qml");
+
+    auto *qrProvider = new QrImageProvider(themeReader);
+    qrProvider->setColors(themeReader->foreground(), themeReader->surface());
+    engine.addImageProvider(QStringLiteral("meshqr"), qrProvider);
+    QObject::connect(themeReader, &ThemeReader::themeChanged, &engine, [themeReader, qrProvider]() {
+        qrProvider->setColors(themeReader->foreground(), themeReader->surface());
+    });
+    QObject::connect(syncEngine, &SyncEngine::meshStateChanged, &engine, [syncEngine, qrProvider]() {
+        if (syncEngine->isLinked()) {
+            qrProvider->setPayload(syncEngine->generateJoinUri());
+        } else {
+            qrProvider->clearPayload();
+        }
+    });
 
     // Instalar traductor multilenguaje con observación en vivo de Omarchy
     Translator *translator = new Translator(&engine, &app);

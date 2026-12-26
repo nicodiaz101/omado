@@ -72,9 +72,10 @@ Dialog {
                 { key: "Delete", desc: qsTr("Delete selected task") },
                 { key: "Esc", desc: qsTr("Deselect / Close panel") },
                 { key: "Ctrl + 1", desc: qsTr("Go to My Day") },
-                { key: "Ctrl + 2", desc: qsTr("Go to Schedule") },
+                { key: "Ctrl + 2", desc: qsTr("Go to Timeline") },
                 { key: "Ctrl + 3", desc: qsTr("Go to Tasks") },
                 { key: "Ctrl + R", desc: qsTr("Sync with mesh peers") },
+                { key: "Ctrl + ,", desc: qsTr("Open settings") },
                 { key: "Ctrl + Q", desc: qsTr("Quit application") },
                 { key: "?", desc: qsTr("Show this help dialog") }
             ]

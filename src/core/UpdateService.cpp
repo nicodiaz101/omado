@@ -1,5 +1,6 @@
 #include "UpdateService.h"
 #include "SyncEngine.h"
+#include "models/LocalRepository.h"
 
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -60,7 +61,7 @@ UpdateService::UpdateService(SyncEngine *syncEngine, QObject *parent)
     , m_publicKeyPem(QByteArray(kDefaultReleaseKeyPem))
 {
     if (m_currentVersion.isEmpty()) {
-        m_currentVersion = QStringLiteral("2.0.3");
+        m_currentVersion = QStringLiteral("3.0.0");
     }
 
     m_targetBinPath = QCoreApplication::applicationFilePath();
@@ -172,10 +173,21 @@ void UpdateService::setState(const QString &newState, const QString &error) {
     emit updateStateChanged();
 }
 
+void UpdateService::setRepository(LocalRepository *repo) {
+    m_repo = repo;
+    if (m_repo && !QStandardPaths::isTestModeEnabled()) {
+        persistStatusSnapshot();
+    }
+}
+
 void UpdateService::persistStatusSnapshot() const {
     if (QStandardPaths::isTestModeEnabled()) return;
+    const QString snapshot = statusJson();
     QSettings settings(QStringLiteral("omacom-io"), QStringLiteral("OmaDo"));
-    settings.setValue(QStringLiteral("updater/lastStateJson"), statusJson());
+    settings.setValue(QStringLiteral("updater/lastStateJson"), snapshot);
+    if (m_repo) {
+        m_repo->setSetting(QStringLiteral("autoupdate_state_json"), snapshot);
+    }
 }
 
 QString UpdateService::statusJson() const {
