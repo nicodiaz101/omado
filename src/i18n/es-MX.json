@@ -265,5 +265,9 @@
     "Settings (Ctrl+,)": "Ajustes (Ctrl+,)",
     "Sync failed": "Error al sincronizar",
     "Sync with mesh peers (Ctrl+R)": "Sincronizar con pares de la malla (Ctrl+R)",
-    "v%1 installed — Restart": "v%1 instalada — Reiniciar"
+    "v%1 installed — Restart": "v%1 instalada — Reiniciar",
+    "Before due time": "Antes del vencimiento",
+    "Clear all": "Limpiar todo",
+    "Due time": "Hora límite",
+    "reminders": "recordatorios"
 }

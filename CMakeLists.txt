@@ -141,6 +141,7 @@ qt_add_qml_module(omado
         src/qml/components/SectionSeparator.qml
         src/qml/components/DatePickerPopup.qml
         src/qml/components/TimePickerPopup.qml
+        src/qml/components/DraftRemindersPopup.qml
         src/qml/components/DraftStepsPopup.qml
         src/qml/components/RecurrencePopup.qml
         src/qml/components/ListContextMenu.qml

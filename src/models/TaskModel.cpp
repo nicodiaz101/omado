@@ -494,6 +494,8 @@ QVariantMap TaskModel::parseInput(const QString &text) const {
     map["hasReminder"] = parsed.hasReminder;
     map["reminderAt"] = parsed.hasReminder ? parsed.reminderAt.toString("yyyy-MM-dd HH:mm") : QString();
     map["reminderTime"] = parsed.hasReminder ? parsed.reminderAt.toString("HH:mm") : QString();
+    map["dueHasTime"] = parsed.hasReminder;
+    map["dueTime"] = parsed.hasReminder ? parsed.reminderAt.toString("HH:mm") : QString();
     map["hasImportance"] = parsed.hasImportance;
     map["importance"] = parsed.importance;
     map["hasTargetList"] = parsed.hasTargetList;
@@ -508,30 +510,50 @@ void TaskModel::addTask(const QString &title, const QString &dueDate, const QStr
 }
 
 void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, const QString &reminderAt, const QString &recurrence, const QStringList &steps) {
+    addTaskWithDetails(title, dueDate, QString(), reminderAt, recurrence, steps, QVariantList());
+}
+
+void TaskModel::addTaskWithDetails(const QString &title,
+                                   const QString &dueDate,
+                                   const QString &dueTime,
+                                   const QString &reminderAt,
+                                   const QString &recurrence,
+                                   const QStringList &steps,
+                                   const QVariantList &reminders,
+                                   bool suppressDefaultReminder) {
     if (!m_repo || title.trimmed().isEmpty()) return;
-    
+
     QString finalTitle = title.trimmed();
-    QString finalDueDate = dueDate;
-    QString finalReminderAt = reminderAt;
+    QString finalDueDate = dueDate.trimmed();
+    QString finalDueTime = dueTime.trimmed();
+    QString finalReminderAt = reminderAt.trimmed();
     QString finalRecurrence = recurrence.isEmpty() ? QStringLiteral("none") : recurrence;
     QString finalImportance = QStringLiteral("normal");
     QString targetListId;
+    QString newTargetListName;
 
     // Parsear tokens de lenguaje natural (!, #Lista, recurrencia, y fecha/hora si no se pasaron explícitamente)
-    bool hasManualDate = !finalDueDate.isEmpty();
-    bool hasManualReminder = !finalReminderAt.isEmpty();
+    const bool hasManualDate = !finalDueDate.isEmpty();
+    const bool hasManualTime = !finalDueTime.isEmpty();
+    const bool hasManualReminder = !finalReminderAt.isEmpty();
     auto parsed = TaskInputParser::parse(finalTitle);
     if (parsed.hasDueDate || parsed.hasReminder || parsed.hasImportance || parsed.hasRecurrence || parsed.hasTargetList) {
-        if (!hasManualDate && !hasManualReminder) {
+        if (!hasManualReminder) {
+            // Limpiar tokens NLP (fecha, hora, recurrencia, !, #Lista) cuando no se usa el flujo legado de reminderAt explícito
             finalTitle = parsed.cleanTitle;
-            if (parsed.hasDueDate) {
+            if (!hasManualDate && parsed.hasDueDate) {
                 finalDueDate = parsed.dueDate.toString(Qt::ISODate);
             }
-            if (parsed.hasReminder) {
-                finalReminderAt = parsed.reminderAt.toString("yyyy-MM-dd HH:mm");
+            if (!hasManualTime && parsed.hasReminder) {
+                if (hasManualDate) {
+                    // Combinar la fecha manual con la hora detectada por lenguaje natural
+                    finalDueTime = parsed.reminderAt.toString(QStringLiteral("HH:mm"));
+                } else {
+                    finalReminderAt = parsed.reminderAt.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+                }
             }
-        } else if (parsed.hasImportance || parsed.hasTargetList || (finalRecurrence == QLatin1String("none") && parsed.hasRecurrence)) {
-            // Limpiar solo los tokens no temporales cuando hay fecha/hora manual
+        } else {
+            // Flujo legado con reminderAt explícito: preservar texto temporal en el título por compatibilidad
             QString stripped = finalTitle;
             if (parsed.hasImportance) {
                 static const QRegularExpression rxImp(QStringLiteral(R"((?:^|\s)!{1,2}(?=\s|$))"));
@@ -545,6 +567,9 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
             if (!stripped.isEmpty()) {
                 finalTitle = stripped;
             }
+            if (!hasManualDate && parsed.hasDueDate) {
+                finalDueDate = parsed.dueDate.toString(Qt::ISODate);
+            }
         }
 
         if (finalRecurrence == QLatin1String("none") && parsed.hasRecurrence) {
@@ -554,19 +579,47 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
             finalImportance = parsed.importance;
         }
         if (parsed.hasTargetList && !parsed.targetListName.isEmpty()) {
-            if (m_cachedLists.isEmpty() && m_repo && !m_listsWatcher.isRunning()) {
-                m_listsWatcher.setFuture(m_repo->fetchLists());
-            }
-            for (const auto &l : m_cachedLists) {
-                if (l.isSpecial) continue;
-                QString emoji, name;
-                TaskListModel::parseDisplayName(l.displayName, emoji, name);
-                if (name.compare(parsed.targetListName, Qt::CaseInsensitive) == 0 ||
-                    l.displayName.compare(parsed.targetListName, Qt::CaseInsensitive) == 0) {
-                    targetListId = l.id;
-                    break;
+            QString cleanTarget = parsed.targetListName;
+            cleanTarget.remove(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f]")));
+            cleanTarget = cleanTarget.trimmed().left(64);
+            if (!cleanTarget.isEmpty()) {
+                if (m_cachedLists.isEmpty()) {
+                    m_cachedLists = m_repo->fetchLists().result();
+                }
+                auto findMatchingList = [&](const QList<TaskList> &lists) -> QString {
+                    for (const auto &l : lists) {
+                        if (l.isSpecial) continue;
+                        QString emoji, name;
+                        TaskListModel::parseDisplayName(l.displayName, emoji, name);
+                        if (name.compare(cleanTarget, Qt::CaseInsensitive) == 0 ||
+                            l.displayName.compare(cleanTarget, Qt::CaseInsensitive) == 0) {
+                            return l.id;
+                        }
+                    }
+                    return QString();
+                };
+                targetListId = findMatchingList(m_cachedLists);
+                if (targetListId.isEmpty()) {
+                    // Verificar DB fresca antes de crear para evitar duplicados por caché desactualizada
+                    const QList<TaskList> freshLists = m_repo->fetchLists().result();
+                    m_cachedLists = freshLists;
+                    targetListId = findMatchingList(freshLists);
+                }
+                if (targetListId.isEmpty()) {
+                    newTargetListName = cleanTarget;
                 }
             }
+        }
+    }
+
+    // Si #Lista no existía, crearla primero de forma síncrona antes de insertar la tarea
+    if (!newTargetListName.isEmpty()) {
+        TaskList createdList = m_repo->createList(newTargetListName).result();
+        if (!createdList.id.isEmpty()) {
+            targetListId = createdList.id;
+            m_cachedLists.append(createdList);
+            emit listCreated(createdList.id);
+            notifyDBusChange(createdList.id, false);
         }
     }
 
@@ -579,11 +632,99 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
     t.recurrence = finalRecurrence;
     t.createdAt = QDateTime::currentDateTime();
 
-    if (!finalDueDate.isEmpty()) {
-        t.dueDate = QDate::fromString(finalDueDate, Qt::ISODate);
+    static const QRegularExpression kHhMmRe(QStringLiteral("^([01]\\d|2[0-3]):([0-5]\\d)$"));
+    QDate parsedDueDate = finalDueDate.isEmpty() ? QDate() : QDate::fromString(finalDueDate.left(10), Qt::ISODate);
+    QTime explicitDueTime;
+    bool hasExplicitDueTime = false;
+    if (!finalDueTime.isEmpty() && kHhMmRe.match(finalDueTime).hasMatch()) {
+        explicitDueTime = QTime::fromString(finalDueTime, QStringLiteral("HH:mm"));
+        hasExplicitDueTime = explicitDueTime.isValid();
     }
+
+    QDateTime legacyReminderLocal;
     if (!finalReminderAt.isEmpty()) {
-        t.reminderAt = parseDateTimeLocal(finalReminderAt);
+        legacyReminderLocal = parseDateTimeLocal(finalReminderAt);
+    }
+
+    if (hasExplicitDueTime) {
+        if (!parsedDueDate.isValid()) {
+            const QDateTime now = QDateTime::currentDateTime();
+            parsedDueDate = (explicitDueTime <= now.time()) ? now.date().addDays(1) : now.date();
+        }
+        const QDateTime dueLocal(parsedDueDate, explicitDueTime, QTimeZone::LocalTime);
+        t.dueDate = parsedDueDate;
+        t.dueAt = dueLocal.toUTC().toString(Qt::ISODateWithMs);
+        t.dueHasTime = true;
+        t.dueTz = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+    } else if (parsedDueDate.isValid() && legacyReminderLocal.isValid() && legacyReminderLocal.date() == parsedDueDate) {
+        t.dueDate = parsedDueDate;
+        t.dueAt = legacyReminderLocal.toUTC().toString(Qt::ISODateWithMs);
+        t.dueHasTime = true;
+        t.dueTz = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+    } else if (parsedDueDate.isValid()) {
+        t.dueDate = parsedDueDate;
+        t.dueAt = parsedDueDate.toString(Qt::ISODate);
+        t.dueHasTime = false;
+    } else if (legacyReminderLocal.isValid()) {
+        t.dueDate = legacyReminderLocal.date();
+        t.dueAt = legacyReminderLocal.toUTC().toString(Qt::ISODateWithMs);
+        t.dueHasTime = true;
+        t.dueTz = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+    }
+
+    // Recordatorios múltiples explícitos (offset / absolute)
+    bool hasExplicitReminders = false;
+    bool hasZeroOffsetReminder = false;
+    for (const QVariant &rv : reminders) {
+        const QVariantMap rm = rv.toMap();
+        const QString rtype = rm.value(QStringLiteral("reminderType")).toString().trimmed();
+        TaskReminder r;
+        r.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        r.taskId = t.id;
+        if (rtype == QLatin1String("absolute")) {
+            const QString absStr = rm.value(QStringLiteral("absoluteAt")).toString().trimmed();
+            QDateTime absDt = QDateTime::fromString(absStr, Qt::ISODateWithMs);
+            if (!absDt.isValid()) absDt = QDateTime::fromString(absStr, Qt::ISODate);
+            if (!absDt.isValid()) absDt = parseDateTimeLocal(absStr);
+            if (!absDt.isValid()) continue;
+            r.reminderType = QStringLiteral("absolute");
+            r.offsetMinutes = 0;
+            r.absoluteAt = absDt.toUTC();
+        } else if (rtype == QLatin1String("offset")) {
+            r.reminderType = QStringLiteral("offset");
+            r.offsetMinutes = qBound(0, rm.value(QStringLiteral("offsetMinutes")).toInt(), 60 * 24 * 365);
+            if (r.offsetMinutes == 0) hasZeroOffsetReminder = true;
+        } else {
+            continue;
+        }
+        t.reminders.append(r);
+        hasExplicitReminders = true;
+    }
+
+    const bool hasDueTimeSource = t.dueHasTime && (hasExplicitDueTime || legacyReminderLocal.isValid());
+    if (!suppressDefaultReminder && !hasZeroOffsetReminder && hasDueTimeSource) {
+        // Incluir "At due" automáticamente al tener hora de vencimiento (salvo opt-out explícito)
+        TaskReminder compat;
+        compat.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        compat.taskId = t.id;
+        compat.reminderType = QStringLiteral("offset");
+        compat.offsetMinutes = 0;
+        t.reminders.prepend(compat);
+        if (!hasExplicitReminders) {
+            if (legacyReminderLocal.isValid()) {
+                t.reminderAt = legacyReminderLocal;
+            } else if (hasExplicitDueTime && parsedDueDate.isValid()) {
+                t.reminderAt = QDateTime(parsedDueDate, explicitDueTime, QTimeZone::LocalTime);
+            }
+        }
+    } else if (!suppressDefaultReminder && !hasExplicitReminders && legacyReminderLocal.isValid()) {
+        TaskReminder compat;
+        compat.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        compat.taskId = t.id;
+        compat.reminderType = QStringLiteral("absolute");
+        compat.absoluteAt = legacyReminderLocal.toUTC();
+        t.reminders.append(compat);
+        t.reminderAt = legacyReminderLocal;
     }
 
     if (!targetListId.isEmpty()) {
@@ -596,7 +737,10 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
         t.isMyDay = true;
     } else if (m_currentListId == "special-schedule") {
         t.listId = QString::fromLatin1(TaskList::kInboxListId);
-        if (!t.dueDate.isValid()) t.dueDate = QDate::currentDate();
+        if (!t.dueDate.isValid()) {
+            t.dueDate = QDate::currentDate();
+            if (t.dueAt.isEmpty()) t.dueAt = t.dueDate.toString(Qt::ISODate);
+        }
     } else if (m_currentListId == "special-tasks" || m_currentListId.isEmpty()) {
         t.listId = QString::fromLatin1(TaskList::kInboxListId);
     } else {
@@ -616,10 +760,24 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
     }
 
     const QDate today = QDate::currentDate();
+    QDateTime dueUtc;
+    if (t.dueHasTime && !t.dueAt.isEmpty()) {
+        dueUtc = QDateTime::fromString(t.dueAt, Qt::ISODateWithMs);
+        if (!dueUtc.isValid()) dueUtc = QDateTime::fromString(t.dueAt, Qt::ISODate);
+    }
+    bool hasReminderToday = (t.reminderAt.isValid() && t.reminderAt.date() == today);
+    for (const TaskReminder &r : t.reminders) {
+        const QDateTime eff = r.effectiveFireAtUtc(dueUtc, t.dueHasTime);
+        if (eff.isValid() && eff.toLocalTime().date() == today) {
+            hasReminderToday = true;
+            break;
+        }
+    }
+
     const bool belongsToCurrentView =
         (m_currentListId == t.listId) ||
         (m_currentListId == QLatin1String("special-tasks") && t.listId == QLatin1String(TaskList::kInboxListId)) ||
-        (m_currentListId == QLatin1String("special-myday") && (t.isMyDay || t.dueDate == today || (t.reminderAt.isValid() && t.reminderAt.date() == today))) ||
+        (m_currentListId == QLatin1String("special-myday") && (t.isMyDay || t.dueDate == today || hasReminderToday)) ||
         (m_currentListId == QLatin1String("special-schedule") && t.dueDate.isValid());
 
     if (belongsToCurrentView) {
@@ -658,12 +816,12 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
             emit selectedTaskChanged();
         }
     }
-    
+
     auto createFuture = m_repo->createTask(t);
     auto *watcher = new QFutureWatcher<Task>(this);
     QPointer<TaskModel> guard(this);
     const QString listId = t.listId;
-    const bool isToday = t.isMyDay || t.dueDate == QDate::currentDate() || (t.reminderAt.isValid() && t.reminderAt.date() == QDate::currentDate());
+    const bool isToday = t.isMyDay || t.dueDate == today || hasReminderToday;
     connect(watcher, &QFutureWatcher<Task>::finished, this, [guard, watcher, listId, isToday]() {
         Task created = watcher->result();
         watcher->deleteLater();

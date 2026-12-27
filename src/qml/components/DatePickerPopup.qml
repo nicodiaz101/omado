@@ -6,14 +6,34 @@ import OmaDo.Theme 1.0
 Popup {
     id: root
     property bool compact: false
+    property bool showTimeInput: false
+    property string dueTime: ""
     width: root.compact ? 256 : 280
-    height: root.compact ? 252 : 330
+    height: root.compact ? 252 : (root.showTimeInput ? 372 : 330)
     padding: root.compact ? 8 : 12
     modal: false
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     signal dateSelected(string isoDate)
+    signal dueTimeSelected(string hhmm)
+
+    onAboutToShow: {
+        if (root.showTimeInput) {
+            dueTimeInput.text = root.dueTime
+        }
+    }
+
+    function commitDueTime(rawValue) {
+        const trimmed = rawValue.trim()
+        if (trimmed === "") {
+            if (root.dueTime !== "") root.dueTimeSelected("")
+            return
+        }
+        if (/^([01]\d|2[0-3]):([0-5]\d)$/.test(trimmed)) {
+            root.dueTimeSelected(trimmed)
+        }
+    }
 
     background: Rectangle {
         radius: 8
@@ -180,6 +200,9 @@ Popup {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
+                            if (root.showTimeInput && dueTimeInput.text.trim() !== root.dueTime) {
+                                root.commitDueTime(dueTimeInput.text)
+                            }
                             var iso = root.formatDate(root.currentYear, root.currentMonth, dayNumber)
                             root.dateSelected(iso)
                             root.close()
@@ -187,6 +210,109 @@ Popup {
                     }
                 }
             }
+        }
+
+        // Optional Due Time Row (keeps due date & due time together)
+        RowLayout {
+            visible: root.showTimeInput
+            Layout.fillWidth: true
+            Layout.topMargin: 2
+            spacing: 6
+
+            Text {
+                text: qsTr("Time")
+                color: Theme.subtext
+                font.family: "iA Writer Mono"
+                font.pixelSize: 11
+            }
+
+            Rectangle {
+                Layout.preferredWidth: 68
+                Layout.preferredHeight: 24
+                radius: 4
+                color: Theme.background
+                border.color: dueTimeInput.activeFocus ? Theme.accent : Theme.border
+                border.width: 1
+
+                TextInput {
+                    id: dueTimeInput
+                    anchors.fill: parent
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 6
+                    verticalAlignment: TextInput.AlignVCenter
+                    horizontalAlignment: TextInput.AlignHCenter
+                    color: Theme.foreground
+                    font.family: "iA Writer Mono"
+                    font.pixelSize: 11
+                    selectByMouse: true
+                    maximumLength: 5
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "HH:mm"
+                        color: Theme.subtext
+                        opacity: 0.45
+                        font.family: "iA Writer Mono"
+                        font.pixelSize: 10
+                        visible: dueTimeInput.text.length === 0
+                    }
+
+                    onAccepted: root.commitDueTime(text)
+                }
+            }
+
+            Rectangle {
+                Layout.preferredHeight: 24
+                Layout.preferredWidth: dpSetTxt.implicitWidth + 12
+                radius: 4
+                color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14)
+                border.color: Theme.accent
+                border.width: 1
+
+                Text {
+                    id: dpSetTxt
+                    anchors.centerIn: parent
+                    text: qsTr("Set")
+                    color: Theme.accent
+                    font.family: "iA Writer Mono"
+                    font.pixelSize: 10
+                    font.bold: true
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.commitDueTime(dueTimeInput.text)
+                }
+            }
+
+            Rectangle {
+                visible: root.dueTime !== ""
+                Layout.preferredHeight: 24
+                Layout.preferredWidth: 24
+                radius: 4
+                color: dpClearTimeArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "✕"
+                    color: Theme.subtext
+                    font.pixelSize: 10
+                }
+
+                MouseArea {
+                    id: dpClearTimeArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        dueTimeInput.text = ""
+                        root.dueTimeSelected("")
+                    }
+                }
+            }
+
+            Item { Layout.fillWidth: true }
         }
 
         // Quick Presets bar at the bottom
@@ -204,6 +330,9 @@ Popup {
                 MouseArea {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                     onClicked: {
+                        if (root.showTimeInput && dueTimeInput.text.trim() !== root.dueTime) {
+                            root.commitDueTime(dueTimeInput.text)
+                        }
                         var now = new Date()
                         root.dateSelected(root.formatDate(now.getFullYear(), now.getMonth(), now.getDate()))
                         root.close()
@@ -220,6 +349,9 @@ Popup {
                 MouseArea {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                     onClicked: {
+                        if (root.showTimeInput && dueTimeInput.text.trim() !== root.dueTime) {
+                            root.commitDueTime(dueTimeInput.text)
+                        }
                         var now = new Date()
                         now.setDate(now.getDate() + 1)
                         root.dateSelected(root.formatDate(now.getFullYear(), now.getMonth(), now.getDate()))
@@ -237,6 +369,10 @@ Popup {
                 MouseArea {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                     onClicked: {
+                        if (root.showTimeInput) {
+                            dueTimeInput.text = ""
+                            root.dueTimeSelected("")
+                        }
                         root.dateSelected("")
                         root.close()
                     }

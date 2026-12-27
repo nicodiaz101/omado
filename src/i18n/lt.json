@@ -229,5 +229,9 @@
     "Settings (Ctrl+,)": "Settings (Ctrl+,)",
     "Sync failed": "Sync failed",
     "Sync with mesh peers (Ctrl+R)": "Sync with mesh peers (Ctrl+R)",
-    "v%1 installed — Restart": "v%1 installed — Restart"
+    "v%1 installed — Restart": "v%1 installed — Restart",
+    "Before due time": "Before due time",
+    "Clear all": "Clear all",
+    "Due time": "Due time",
+    "reminders": "reminders"
 }

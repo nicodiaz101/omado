@@ -6,6 +6,7 @@
 #include "models/LocalRepository.h"
 #include "models/Task.h"
 #include "models/TaskList.h"
+#include "models/TaskListModel.h"
 #include "models/TaskReminder.h"
 #include "models/TaskStep.h"
 
@@ -19,6 +20,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimeZone>
@@ -480,6 +482,30 @@ QJsonObject McpServer::executeTool(const QString &name, const QJsonObject &args,
         t.title = parsed.cleanTitle.isEmpty() ? rawTitle : parsed.cleanTitle;
         t.body = args.value(QStringLiteral("body")).toString();
         t.listId = args.value(QStringLiteral("listId")).toString().trimmed();
+        if (t.listId.isEmpty() && parsed.hasTargetList && !parsed.targetListName.isEmpty()) {
+            QString cleanTarget = parsed.targetListName;
+            cleanTarget.remove(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f]")));
+            cleanTarget = cleanTarget.trimmed().left(64);
+            if (!cleanTarget.isEmpty()) {
+                for (const TaskList &l : m_repo->fetchLists().result()) {
+                    if (l.isSpecial) continue;
+                    QString emoji, cleanName;
+                    TaskListModel::parseDisplayName(l.displayName, emoji, cleanName);
+                    if (cleanName.compare(cleanTarget, Qt::CaseInsensitive) == 0
+                        || l.displayName.compare(cleanTarget, Qt::CaseInsensitive) == 0) {
+                        t.listId = l.id;
+                        break;
+                    }
+                }
+                if (t.listId.isEmpty()) {
+                    const TaskList createdList = m_repo->createList(cleanTarget).result();
+                    if (!createdList.id.isEmpty()) {
+                        t.listId = createdList.id;
+                        notifyLocalMutation(name, createdList.id, false);
+                    }
+                }
+            }
+        }
         if (t.listId.isEmpty()) t.listId = QString::fromLatin1(TaskList::kInboxListId);
         t.isMyDay = args.value(QStringLiteral("isMyDay")).toBool(false);
         t.importance = args.value(QStringLiteral("importance")).toString(parsed.hasImportance ? parsed.importance : QStringLiteral("normal"));

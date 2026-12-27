@@ -341,6 +341,7 @@ int main(int argc, char *argv[])
     QObject::connect(listModel, &QAbstractItemModel::rowsInserted, taskModel, &TaskModel::refreshCachedLists);
     QObject::connect(listModel, &QAbstractItemModel::rowsRemoved, taskModel, &TaskModel::refreshCachedLists);
     QObject::connect(listModel, &QAbstractItemModel::dataChanged, taskModel, &TaskModel::refreshCachedLists);
+    QObject::connect(taskModel, &TaskModel::listCreated, listModel, &TaskListModel::loadLists);
 
     QObject::connect(taskModel, &QAbstractItemModel::modelReset, timelineDebounce, scheduleTimelineReload);
     QObject::connect(taskModel, &QAbstractItemModel::rowsInserted, timelineDebounce, scheduleTimelineReload);

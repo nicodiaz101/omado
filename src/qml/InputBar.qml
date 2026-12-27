@@ -12,12 +12,24 @@ Rectangle {
     property alias text: taskInput.text
     property bool showActionButtons: true
     property bool popupsOpenUpwards: true
-    readonly property bool isAnyPopupOpen: (datePicker.visible || timePicker.visible || recurrencePopup.visible || draftStepsPopup.visible)
+    readonly property bool isAnyPopupOpen: (datePicker.visible || remindersPopup.visible || recurrencePopup.visible || draftStepsPopup.visible)
     property string draftDueDate: ""
+    property string draftDueTime: ""
     property string draftReminderAt: ""
+    property var draftReminders: []
+    property bool draftAtDueOptOut: false
     property string draftRecurrence: "none"
     property var draftSteps: []
     property var parsedDraft: null
+    readonly property bool effectiveHasDueTime: Boolean(root.draftDueTime !== "" || (root.parsedDraft !== null && root.parsedDraft !== undefined && root.parsedDraft.dueHasTime === true))
+    readonly property bool defaultAtDueActive: Boolean(root.effectiveHasDueTime && !root.draftAtDueOptOut)
+    readonly property bool draftHasZeroOffset: {
+        for (let i = 0; i < root.draftReminders.length; i++) {
+            if (root.draftReminders[i].reminderType === "offset" && root.draftReminders[i].offsetMinutes === 0) return true
+        }
+        return false
+    }
+    readonly property int effectiveReminderCount: root.draftReminders.length + ((root.defaultAtDueActive && !root.draftHasZeroOffset) ? 1 : 0)
 
     signal taskAdded()
 
@@ -90,13 +102,26 @@ Rectangle {
                 parseDebounceTimer.stop()
                 root.parsedDraft = null
                 if (text.trim().length > 0) {
-                    TaskModel.addTaskWithSteps(text.trim(), root.draftDueDate, root.draftReminderAt, root.draftRecurrence, root.draftSteps)
+                    TaskModel.addTaskWithDetails(
+                        text.trim(),
+                        root.draftDueDate,
+                        root.draftDueTime,
+                        root.draftReminderAt,
+                        root.draftRecurrence,
+                        root.draftSteps,
+                        root.draftReminders,
+                        root.draftAtDueOptOut
+                    )
                     text = ""
                     root.draftDueDate = ""
+                    root.draftDueTime = ""
                     root.draftReminderAt = ""
+                    root.draftReminders = []
+                    root.draftAtDueOptOut = false
                     root.draftRecurrence = "none"
                     root.draftSteps = []
                     draftStepsPopup.draftSteps = []
+                    remindersPopup.draftReminders = []
                     root.taskAdded()
                 }
             }
@@ -105,11 +130,11 @@ Rectangle {
         // Active filters/draft badges preview
         Row {
             spacing: 6
-            visible: root.draftDueDate !== "" || root.draftReminderAt !== "" || root.draftRecurrence !== "none" || root.draftSteps.length > 0 || (root.parsedDraft !== null && root.parsedDraft !== undefined && (root.parsedDraft.hasDueDate || root.parsedDraft.hasReminder || root.parsedDraft.hasImportance || root.parsedDraft.hasTargetList || root.parsedDraft.hasRecurrence))
+            visible: root.draftDueDate !== "" || root.draftDueTime !== "" || root.draftReminderAt !== "" || root.draftReminders.length > 0 || root.draftRecurrence !== "none" || root.draftSteps.length > 0 || (root.parsedDraft !== null && root.parsedDraft !== undefined && (root.parsedDraft.hasDueDate || root.parsedDraft.hasReminder || root.parsedDraft.hasImportance || root.parsedDraft.hasTargetList || root.parsedDraft.hasRecurrence))
 
-            // Due date badge (manual)
+            // Due date/time badge (manual)
             Rectangle {
-                visible: root.draftDueDate !== ""
+                visible: root.draftDueDate !== "" || root.draftDueTime !== ""
                 height: 20
                 width: badgeDateText.implicitWidth + 12
                 radius: 10
@@ -118,16 +143,62 @@ Rectangle {
                 Text {
                     id: badgeDateText
                     anchors.centerIn: parent
-                    text: root.draftDueDate
+                    text: {
+                        const dateStr = root.draftDueDate !== ""
+                                        ? root.draftDueDate
+                                        : ((root.parsedDraft && root.parsedDraft.hasDueDate && root.parsedDraft.dueDate) ? root.parsedDraft.dueDate : "")
+                        const timeStr = root.draftDueTime !== ""
+                                        ? root.draftDueTime
+                                        : ((root.parsedDraft && root.parsedDraft.dueTime) ? root.parsedDraft.dueTime : "")
+                        if (dateStr !== "" && timeStr !== "") return dateStr + " " + timeStr
+                        if (dateStr !== "") return dateStr
+                        return timeStr
+                    }
+                    textFormat: Text.PlainText
                     color: Theme.accent
                     font.family: "iA Writer Mono"
                     font.pixelSize: 10
                 }
             }
 
-            // Reminder badge (manual)
+            // Effective reminders badge (includes automatic "At due" when a due time exists)
             Rectangle {
-                visible: root.draftReminderAt !== ""
+                visible: root.draftReminderAt === "" && root.effectiveReminderCount > 0
+                height: 20
+                width: badgeMultiRemRow.implicitWidth + 12
+                radius: 10
+                color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.15)
+
+                Row {
+                    id: badgeMultiRemRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    AppIcon {
+                        name: "alarm"
+                        size: 11
+                        color: Theme.accent
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: {
+                            if (root.effectiveReminderCount === 1) {
+                                if (root.defaultAtDueActive && root.draftReminders.length === 0) return qsTr("At due")
+                                return root.draftReminders[0].label || ""
+                            }
+                            return root.effectiveReminderCount + " " + qsTr("reminders")
+                        }
+                        textFormat: Text.PlainText
+                        color: Theme.accent
+                        font.family: "iA Writer Mono"
+                        font.pixelSize: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+            }
+
+            // Reminder badge (legacy single)
+            Rectangle {
+                visible: root.draftReminders.length === 0 && root.draftReminderAt !== ""
                 height: 20
                 width: badgeReminderText.implicitWidth + 12
                 radius: 10
@@ -143,9 +214,9 @@ Rectangle {
                 }
             }
 
-            // Live parsed due date badge
+            // Live parsed due date/time badge (when no manual due date/time is set)
             Rectangle {
-                visible: root.draftDueDate === "" && root.parsedDraft !== null && root.parsedDraft !== undefined && root.parsedDraft.hasDueDate
+                visible: root.draftDueDate === "" && root.draftDueTime === "" && root.parsedDraft !== null && root.parsedDraft !== undefined && root.parsedDraft.hasDueDate
                 height: 20
                 width: parsedDateRow.implicitWidth + 12
                 radius: 10
@@ -162,35 +233,14 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
-                        text: (root.parsedDraft && root.parsedDraft.dueDate) ? root.parsedDraft.dueDate : ""
-                        color: Theme.accent
-                        font.family: "iA Writer Mono"
-                        font.pixelSize: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                }
-            }
-
-            // Live parsed reminder badge
-            Rectangle {
-                visible: root.draftReminderAt === "" && root.parsedDraft !== null && root.parsedDraft !== undefined && root.parsedDraft.hasReminder
-                height: 20
-                width: parsedReminderRow.implicitWidth + 12
-                radius: 10
-                color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.15)
-
-                Row {
-                    id: parsedReminderRow
-                    anchors.centerIn: parent
-                    spacing: 4
-                    AppIcon {
-                        name: "alarm"
-                        size: 11
-                        color: Theme.accent
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Text {
-                        text: (root.parsedDraft && root.parsedDraft.reminderTime) ? root.parsedDraft.reminderTime : ""
+                        text: {
+                            if (!root.parsedDraft || !root.parsedDraft.dueDate) return ""
+                            if (root.parsedDraft.dueHasTime && root.parsedDraft.dueTime) {
+                                return root.parsedDraft.dueDate + " " + root.parsedDraft.dueTime
+                            }
+                            return root.parsedDraft.dueDate
+                        }
+                        textFormat: Text.PlainText
                         color: Theme.accent
                         font.family: "iA Writer Mono"
                         font.pixelSize: 10
@@ -290,7 +340,11 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
-                        text: (root.parsedDraft && root.parsedDraft.targetListName) ? root.parsedDraft.targetListName : ""
+                        text: {
+                            if (!root.parsedDraft || !root.parsedDraft.targetListName) return ""
+                            const n = root.parsedDraft.targetListName
+                            return TaskListModel.hasListNamed(n) ? n : ("+ " + n)
+                        }
                         textFormat: Text.PlainText
                         color: Theme.accent
                         font.family: "iA Writer Mono"
@@ -360,7 +414,7 @@ Rectangle {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        timePicker.close()
+                        remindersPopup.close()
                         recurrencePopup.close()
                         draftStepsPopup.close()
                         datePicker.open()
@@ -371,13 +425,18 @@ Rectangle {
                     id: datePicker
                     x: -width + parent.width
                     y: root.popupsOpenUpwards ? (-height - 8) : (parent.height + 8)
+                    showTimeInput: true
+                    dueTime: root.draftDueTime !== "" ? root.draftDueTime : ((root.parsedDraft && root.parsedDraft.dueTime) ? root.parsedDraft.dueTime : "")
                     onDateSelected: function(iso) {
                         root.draftDueDate = iso
+                    }
+                    onDueTimeSelected: function(hhmm) {
+                        root.draftDueTime = hhmm
                     }
                 }
             }
 
-            // 2. Reminder (Alarm)
+            // 2. Multiple Reminders & Due Time (Alarm)
             Item {
                 width: 22
                 height: 22
@@ -386,8 +445,8 @@ Rectangle {
                     anchors.centerIn: parent
                     name: "alarm"
                     size: 16
-                    color: root.draftReminderAt !== "" ? Theme.accent : Theme.foreground
-                    opacity: root.draftReminderAt !== "" ? 1.0 : (mouseAlarm.containsMouse ? 0.9 : 0.45)
+                    color: (root.effectiveReminderCount > 0 || root.draftDueTime !== "" || root.draftReminderAt !== "") ? Theme.accent : Theme.foreground
+                    opacity: (root.effectiveReminderCount > 0 || root.draftDueTime !== "" || root.draftReminderAt !== "") ? 1.0 : (mouseAlarm.containsMouse ? 0.9 : 0.45)
                 }
 
                 MouseArea {
@@ -399,16 +458,26 @@ Rectangle {
                         datePicker.close()
                         recurrencePopup.close()
                         draftStepsPopup.close()
-                        timePicker.open()
+                        remindersPopup.open()
                     }
                 }
 
-                TimePickerPopup {
-                    id: timePicker
+                DraftRemindersPopup {
+                    id: remindersPopup
                     x: -width + parent.width
                     y: root.popupsOpenUpwards ? (-height - 8) : (parent.height + 8)
-                    onTimeSelected: function(iso) {
-                        root.draftReminderAt = iso
+                    draftDueTime: root.draftDueTime
+                    hasDueTime: root.effectiveHasDueTime
+                    atDueOptOut: root.draftAtDueOptOut
+                    parsedDueTimeHint: (root.parsedDraft && root.parsedDraft.dueTime) ? root.parsedDraft.dueTime : ""
+                    onDueTimeChanged: function(hhmm) {
+                        root.draftDueTime = hhmm
+                    }
+                    onRemindersChanged: function(newReminders) {
+                        root.draftReminders = newReminders
+                    }
+                    onAtDueOptOutToggled: function(optOut) {
+                        root.draftAtDueOptOut = optOut
                     }
                 }
             }
@@ -433,7 +502,7 @@ Rectangle {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         datePicker.close()
-                        timePicker.close()
+                        remindersPopup.close()
                         draftStepsPopup.close()
                         recurrencePopup.open()
                     }
@@ -469,7 +538,7 @@ Rectangle {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         datePicker.close()
-                        timePicker.close()
+                        remindersPopup.close()
                         recurrencePopup.close()
                         draftStepsPopup.open()
                     }

@@ -200,6 +200,21 @@ QString TaskListModel::getListName(const QString &id) const {
     return QString();
 }
 
+bool TaskListModel::hasListNamed(const QString &name) const {
+    const QString target = name.trimmed();
+    if (target.isEmpty()) return false;
+    for (const auto &l : m_lists) {
+        if (l.isSpecial) continue;
+        QString emoji, cleanName;
+        parseDisplayName(l.displayName, emoji, cleanName);
+        if (cleanName.compare(target, Qt::CaseInsensitive) == 0
+            || l.displayName.compare(target, Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void TaskListModel::deleteList(const QString &id) {
     if (!m_repo || id.isEmpty()) return;
     for (int i = 0; i < m_lists.count(); ++i) {

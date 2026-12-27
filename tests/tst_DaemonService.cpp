@@ -181,6 +181,16 @@ private slots:
         QCOMPARE(created.title, QStringLiteral("Entregar reporte urgente"));
         QCOMPARE(created.importance, QStringLiteral("high"));
         QCOMPARE(created.isMyDay, true);
+        // Verificar que #Lista inexistente se creó automáticamente y no cayó en Inbox
+        QVERIFY(created.listId != QLatin1String(TaskList::kInboxListId));
+        bool foundCreatedList = false;
+        for (const auto &l : m_repo->fetchLists().result()) {
+            if (l.id == created.listId && l.displayName == QStringLiteral("Reportes Trimestrales")) {
+                foundCreatedList = true;
+                break;
+            }
+        }
+        QVERIFY(foundCreatedList);
 
         // 3. SnoozeTask (invariante v3: solo actualiza snoozedUntil sin alterar dueAt ni reminderAt)
         bool snoozeOk = m_daemon->SnoozeTask(taskId, 30);

@@ -13,6 +13,7 @@
 #include <QDateTime>
 #include <QTime>
 #include <QTimeZone>
+#include <QRegularExpression>
 #include <QtDBus/QDBusMetaType>
 #include <QDebug>
 
@@ -248,43 +249,33 @@ QString DaemonService::CreateTaskFromNaturalText(const QString &rawInput, bool a
 
     auto parsed = TaskInputParser::parse(rawInput.left(1024));
 
-    // Determinar la lista destino
+    // Determinar la lista destino (crear automáticamente si #Lista no existe)
     QString targetListId = QString::fromLatin1(TaskList::kInboxListId);
     if (parsed.hasTargetList && !parsed.targetListName.isEmpty()) {
-        auto lists = m_repository->fetchLists().result();
-        bool found = false;
-        for (const auto &l : lists) {
-            if (l.isSpecial) continue;
-            QString emoji, cleanName;
-            TaskListModel::parseDisplayName(l.displayName, emoji, cleanName);
-            if (cleanName.compare(parsed.targetListName, Qt::CaseInsensitive) == 0 ||
-                l.displayName.compare(parsed.targetListName, Qt::CaseInsensitive) == 0) {
-                targetListId = l.id;
-                found = true;
-                break;
-            }
-        }
-        // Si no existe la lista, no la creamos automáticamente (evita que typos como #manana creen listas espurias)
-        if (!found) {
-            qInfo() << "[DaemonService] Lista destino no encontrada:" << parsed.targetListName << "usando lista por defecto";
+        QString cleanTarget = parsed.targetListName;
+        cleanTarget.remove(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f]")));
+        cleanTarget = cleanTarget.trimmed().left(64);
+        if (!cleanTarget.isEmpty()) {
+            auto lists = m_repository->fetchLists().result();
+            bool found = false;
             for (const auto &l : lists) {
-                if (l.id == QLatin1String(TaskList::kInboxListId)) {
+                if (l.isSpecial) continue;
+                QString emoji, cleanName;
+                TaskListModel::parseDisplayName(l.displayName, emoji, cleanName);
+                if (cleanName.compare(cleanTarget, Qt::CaseInsensitive) == 0 ||
+                    l.displayName.compare(cleanTarget, Qt::CaseInsensitive) == 0) {
                     targetListId = l.id;
                     found = true;
                     break;
                 }
             }
             if (!found) {
-                for (const auto &l : lists) {
-                    if (!l.isSpecial) {
-                        targetListId = l.id;
-                        found = true;
-                        break;
-                    }
+                TaskList newList = m_repository->createList(cleanTarget).result();
+                if (!newList.id.isEmpty()) {
+                    targetListId = newList.id;
+                    emit TasksChanged(newList.id);
+                    emit LocalDataChanged();
                 }
-            }
-            if (!found && !lists.isEmpty()) {
-                targetListId = lists.first().id;
             }
         }
     }

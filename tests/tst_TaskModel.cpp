@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QSignalSpy>
+#include <QTimeZone>
 #include <QStandardPaths>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -358,6 +359,211 @@ private slots:
         QVERIFY(existedAtSignalTime);
 
         m_repo->deleteList(list.id).result();
+    }
+
+    void testAddTaskAutoCreatesTargetList() {
+        TaskModel model(m_repo);
+        model.setCurrentListId(QStringLiteral("special-myday"));
+        QTRY_VERIFY(model.overdueCount() >= 0);
+
+        QSignalSpy spyListCreated(&model, &TaskModel::listCreated);
+        QSignalSpy spyTaskPersisted(&model, &TaskModel::taskPersisted);
+
+        model.addTask(QStringLiteral("Comprar pan #Panaderia"));
+        QTRY_COMPARE(spyListCreated.count(), 1);
+        QTRY_COMPARE(spyTaskPersisted.count(), 1);
+
+        const QString createdListId = spyListCreated.first().first().toString();
+        const QString firstTaskId = spyTaskPersisted.first().first().toString();
+        QVERIFY(!createdListId.isEmpty());
+        QVERIFY(createdListId != QLatin1String(TaskList::kInboxListId));
+
+        const Task firstTask = m_repo->fetchTaskById(firstTaskId).result();
+        QCOMPARE(firstTask.title, QStringLiteral("Comprar pan"));
+        QCOMPARE(firstTask.listId, createdListId);
+
+        // Segunda tarea con mismo nombre en distinta capitalización: debe reutilizar la lista existente
+        model.addTask(QStringLiteral("Facturas #panaderia"));
+        QTRY_COMPARE(spyTaskPersisted.count(), 2);
+        QCOMPARE(spyListCreated.count(), 1);
+
+        const QString secondTaskId = spyTaskPersisted.at(1).first().toString();
+        const Task secondTask = m_repo->fetchTaskById(secondTaskId).result();
+        QCOMPARE(secondTask.title, QStringLiteral("Facturas"));
+        QCOMPARE(secondTask.listId, createdListId);
+
+        m_repo->deleteList(createdListId).result();
+    }
+
+    void testAddTaskWithMultipleReminders() {
+        TaskModel model(m_repo);
+        model.setCurrentListId(QStringLiteral("special-myday"));
+        QSignalSpy spyTaskPersisted(&model, &TaskModel::taskPersisted);
+
+        const QDate tomorrow = QDate::currentDate().addDays(1);
+        const QString absIso = QDateTime(tomorrow, QTime(12, 0), QTimeZone::LocalTime).toUTC().toString(Qt::ISODateWithMs);
+        const QVariantList rems = {
+            QVariantMap{{QStringLiteral("reminderType"), QStringLiteral("offset")}, {QStringLiteral("offsetMinutes"), 0}},
+            QVariantMap{{QStringLiteral("reminderType"), QStringLiteral("offset")}, {QStringLiteral("offsetMinutes"), 15}},
+            QVariantMap{{QStringLiteral("reminderType"), QStringLiteral("offset")}, {QStringLiteral("offsetMinutes"), 60}},
+            QVariantMap{{QStringLiteral("reminderType"), QStringLiteral("absolute")}, {QStringLiteral("absoluteAt"), absIso}}
+        };
+
+        model.addTaskWithDetails(
+            QStringLiteral("Presentación cliente"),
+            tomorrow.toString(Qt::ISODate),
+            QStringLiteral("18:00"),
+            QString(),
+            QStringLiteral("none"),
+            QStringList{QStringLiteral("Preparar slides")},
+            rems
+        );
+        QTRY_COMPARE(spyTaskPersisted.count(), 1);
+
+        const QString taskId = spyTaskPersisted.first().first().toString();
+        const Task fetched = m_repo->fetchTaskById(taskId).result();
+        QCOMPARE(fetched.title, QStringLiteral("Presentación cliente"));
+        QVERIFY(fetched.dueHasTime);
+        QCOMPARE(fetched.steps.size(), 1);
+        QCOMPARE(fetched.reminders.size(), 4);
+
+        QList<int> offsets;
+        int absCount = 0;
+        for (const TaskReminder &r : fetched.reminders) {
+            if (r.reminderType == QLatin1String("offset")) offsets.append(r.offsetMinutes);
+            else if (r.reminderType == QLatin1String("absolute")) absCount++;
+        }
+        std::sort(offsets.begin(), offsets.end());
+        QCOMPARE(offsets, (QList<int>{0, 15, 60}));
+        QCOMPARE(absCount, 1);
+
+        m_repo->deleteTask(taskId).result();
+    }
+
+    void testNaturalTimeStrippedWithManualDueTimeOrDateAndReminders() {
+        TaskModel model(m_repo);
+        model.setCurrentListId(QStringLiteral("special-myday"));
+        QSignalSpy spyTaskPersisted(&model, &TaskModel::taskPersisted);
+
+        const QVariantList offsetRems = {
+            QVariantMap{{QStringLiteral("reminderType"), QStringLiteral("offset")}, {QStringLiteral("offsetMinutes"), 0}},
+            QVariantMap{{QStringLiteral("reminderType"), QStringLiteral("offset")}, {QStringLiteral("offsetMinutes"), 15}}
+        };
+
+        // 1. Usuario escribe fecha+hora en NLP y confirma Set (dueTime = "18:00") + recordatorios previos
+        model.addTaskWithDetails(
+            QStringLiteral("Reunión con diseño mañana a las 18:00"),
+            QString(),
+            QStringLiteral("18:00"),
+            QString(),
+            QStringLiteral("none"),
+            QStringList(),
+            offsetRems
+        );
+        QTRY_COMPARE(spyTaskPersisted.count(), 1);
+        const QString task1Id = spyTaskPersisted.at(0).first().toString();
+        const Task task1 = m_repo->fetchTaskById(task1Id).result();
+        QCOMPARE(task1.title, QStringLiteral("Reunión con diseño"));
+        QCOMPARE(task1.dueDate, QDate::currentDate().addDays(1));
+        QVERIFY(task1.dueHasTime);
+        const QDateTime task1DueLocal = QDateTime::fromString(task1.dueAt, Qt::ISODateWithMs).toLocalTime();
+        QCOMPARE(task1DueLocal.time(), QTime(18, 0));
+        QCOMPARE(task1.reminders.size(), 2);
+
+        // 2. Usuario elige fecha manual distinta + escribe hora en NLP + recordatorios previos
+        const QDate targetDate = QDate::currentDate().addDays(4);
+        model.addTaskWithDetails(
+            QStringLiteral("Dentista a las 16:30"),
+            targetDate.toString(Qt::ISODate),
+            QString(),
+            QString(),
+            QStringLiteral("none"),
+            QStringList(),
+            offsetRems
+        );
+        QTRY_COMPARE(spyTaskPersisted.count(), 2);
+        const QString task2Id = spyTaskPersisted.at(1).first().toString();
+        const Task task2 = m_repo->fetchTaskById(task2Id).result();
+        QCOMPARE(task2.title, QStringLiteral("Dentista"));
+        QCOMPARE(task2.dueDate, targetDate);
+        QVERIFY(task2.dueHasTime);
+        const QDateTime task2DueLocal = QDateTime::fromString(task2.dueAt, Qt::ISODateWithMs).toLocalTime();
+        QCOMPARE(task2DueLocal.date(), targetDate);
+        QCOMPARE(task2DueLocal.time(), QTime(16, 30));
+        QCOMPARE(task2.reminders.size(), 2);
+
+        m_repo->deleteTask(task1Id).result();
+        m_repo->deleteTask(task2Id).result();
+    }
+
+    void testAutoAtDueReminderWithNaturalTimeAndOptOut() {
+        TaskModel model(m_repo);
+        model.setCurrentListId(QStringLiteral("special-myday"));
+        QSignalSpy spyTaskPersisted(&model, &TaskModel::taskPersisted);
+
+        // 1. Solo NLP con hora (sin abrir popups): genera At due (0m) automáticamente
+        model.addTaskWithDetails(
+            QStringLiteral("Llamar a Ana mañana a las 17:00"),
+            QString(), QString(), QString(), QStringLiteral("none"),
+            QStringList(), QVariantList(), false
+        );
+        QTRY_COMPARE(spyTaskPersisted.count(), 1);
+        const QString t1Id = spyTaskPersisted.at(0).first().toString();
+        const Task t1 = m_repo->fetchTaskById(t1Id).result();
+        QCOMPARE(t1.title, QStringLiteral("Llamar a Ana"));
+        QVERIFY(t1.dueHasTime);
+        QCOMPARE(t1.reminders.size(), 1);
+        QCOMPARE(t1.reminders.first().reminderType, QStringLiteral("offset"));
+        QCOMPARE(t1.reminders.first().offsetMinutes, 0);
+
+        // 2. NLP con hora + offset previo 15m (sin incluir 0m explícito): incluye At due (0m) + 15m automáticamente
+        const QVariantList only15 = {
+            QVariantMap{{QStringLiteral("reminderType"), QStringLiteral("offset")}, {QStringLiteral("offsetMinutes"), 15}}
+        };
+        model.addTaskWithDetails(
+            QStringLiteral("Standup mañana 09:30"),
+            QString(), QString(), QString(), QStringLiteral("none"),
+            QStringList(), only15, false
+        );
+        QTRY_COMPARE(spyTaskPersisted.count(), 2);
+        const QString t2Id = spyTaskPersisted.at(1).first().toString();
+        const Task t2 = m_repo->fetchTaskById(t2Id).result();
+        QCOMPARE(t2.title, QStringLiteral("Standup"));
+        QList<int> t2Offsets;
+        for (const TaskReminder &r : t2.reminders) {
+            if (r.reminderType == QLatin1String("offset")) t2Offsets.append(r.offsetMinutes);
+        }
+        std::sort(t2Offsets.begin(), t2Offsets.end());
+        QCOMPARE(t2Offsets, (QList<int>{0, 15}));
+
+        // 3. Opt-out explícito de At due con solo 15m: NO agrega 0m
+        model.addTaskWithDetails(
+            QStringLiteral("Aviso previo mañana 11:00"),
+            QString(), QString(), QString(), QStringLiteral("none"),
+            QStringList(), only15, true
+        );
+        QTRY_COMPARE(spyTaskPersisted.count(), 3);
+        const QString t3Id = spyTaskPersisted.at(2).first().toString();
+        const Task t3 = m_repo->fetchTaskById(t3Id).result();
+        QCOMPARE(t3.reminders.size(), 1);
+        QCOMPARE(t3.reminders.first().offsetMinutes, 15);
+
+        // 4. Opt-out total (Clear all) con hora de vencimiento: 0 recordatorios
+        model.addTaskWithDetails(
+            QStringLiteral("Solo vencimiento mañana 14:00"),
+            QString(), QString(), QString(), QStringLiteral("none"),
+            QStringList(), QVariantList(), true
+        );
+        QTRY_COMPARE(spyTaskPersisted.count(), 4);
+        const QString t4Id = spyTaskPersisted.at(3).first().toString();
+        const Task t4 = m_repo->fetchTaskById(t4Id).result();
+        QVERIFY(t4.dueHasTime);
+        QCOMPARE(t4.reminders.size(), 0);
+
+        m_repo->deleteTask(t1Id).result();
+        m_repo->deleteTask(t2Id).result();
+        m_repo->deleteTask(t3Id).result();
+        m_repo->deleteTask(t4Id).result();
     }
 };
 

@@ -73,6 +73,14 @@ public:
     Q_INVOKABLE QVariantMap parseInput(const QString &text) const;
     Q_INVOKABLE void addTask(const QString &title, const QString &dueDate = "", const QString &reminderAt = "", const QString &recurrence = "none");
     Q_INVOKABLE void addTaskWithSteps(const QString &title, const QString &dueDate, const QString &reminderAt, const QString &recurrence, const QStringList &steps);
+    Q_INVOKABLE void addTaskWithDetails(const QString &title,
+                                        const QString &dueDate,
+                                        const QString &dueTime,
+                                        const QString &reminderAt,
+                                        const QString &recurrence,
+                                        const QStringList &steps,
+                                        const QVariantList &reminders,
+                                        bool suppressDefaultReminder = false);
     Q_INVOKABLE void toggleTaskCompletion(int row);
     Q_INVOKABLE void toggleTaskImportance(int row);
     Q_INVOKABLE void toggleTaskMyDay(int row);
@@ -123,6 +131,7 @@ signals:
     void hideCompletedChanged();
     void sortByDueDateChanged();
     void taskPersisted(const QString &taskId);
+    void listCreated(const QString &listId);
     void snoozeSaved(bool ok, const QString &taskId);
 
 private:
