@@ -279,12 +279,56 @@ private slots:
         QCOMPARE(updater.latestVersion(), QStringLiteral("2.0.4"));
         QVERIFY(!updater.requiresMajorConfirmation());
 
-        // Major bump: 2.0.3 -> 3.0.0
+        // Major bump: 2.0.3 -> 3.0.0 (on "latest" channel)
+        updater.setChannel(QStringLiteral("latest"));
         server.bodies[QStringLiteral("/latest")] = buildReleaseJson(QStringLiteral("3.0.0"), server.baseUrl(), arch);
         updater.checkForUpdates(true);
         QTRY_COMPARE(spy.count(), 2);
         QVERIFY(updater.updateAvailable());
         QCOMPARE(updater.latestVersion(), QStringLiteral("3.0.0"));
+        QVERIFY(updater.requiresMajorConfirmation());
+    }
+
+    void testLtscChannelFiltersToMajorTwo() {
+        MockHttpServer server;
+        QVERIFY(server.listen());
+        const QString arch = UpdateService::normalizeArch(QSysInfo::currentCpuArchitecture());
+
+        TestKeyPair kp;
+        QVERIFY(kp.generate());
+
+        QJsonArray arr;
+        arr.append(QJsonDocument::fromJson(buildReleaseJson(QStringLiteral("3.1.0"), server.baseUrl(), arch)).object());
+        arr.append(QJsonDocument::fromJson(buildReleaseJson(QStringLiteral("2.0.5"), server.baseUrl(), arch)).object());
+        arr.append(QJsonDocument::fromJson(buildReleaseJson(QStringLiteral("2.0.4"), server.baseUrl(), arch)).object());
+        QJsonObject preRel = QJsonDocument::fromJson(buildReleaseJson(QStringLiteral("2.1.0"), server.baseUrl(), arch)).object();
+        preRel.insert(QStringLiteral("prerelease"), true);
+        arr.append(preRel);
+
+        server.bodies[QStringLiteral("/releases")] = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+        server.contentTypes[QStringLiteral("/releases")] = QByteArrayLiteral("application/json");
+
+        UpdateService updater;
+        updater.setApiUrlForTesting(server.baseUrl() + QStringLiteral("/releases"));
+        updater.setPublicKeyPemForTesting(kp.pubPem);
+        updater.setSilentAutoApplyEnabledForTesting(false);
+        updater.setInstallPathsForTesting(QStringLiteral("pacman"), QStringLiteral("/usr/bin/omado"), QStringLiteral("/tmp/unused"));
+        updater.setChannel(QStringLiteral("ltsc"));
+
+        QSignalSpy spy(&updater, &UpdateService::checkCompleted);
+        updater.checkForUpdates(true);
+        QTRY_COMPARE(spy.count(), 1);
+        QVERIFY(updater.updateAvailable());
+        QCOMPARE(updater.latestVersion(), QStringLiteral("2.0.5"));
+        QVERIFY(!updater.requiresMajorConfirmation());
+        QVERIFY(updater.statusJson().contains(QStringLiteral("\"channel\":\"ltsc\"")));
+
+        // Switching to "latest" selects 3.1.0 with major confirmation
+        updater.setChannel(QStringLiteral("latest"));
+        updater.checkForUpdates(true);
+        QTRY_COMPARE(spy.count(), 2);
+        QVERIFY(updater.updateAvailable());
+        QCOMPARE(updater.latestVersion(), QStringLiteral("3.1.0"));
         QVERIFY(updater.requiresMajorConfirmation());
     }
 

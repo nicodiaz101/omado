@@ -181,6 +181,16 @@ private slots:
         QCOMPARE(created.title, QStringLiteral("Entregar reporte urgente"));
         QCOMPARE(created.importance, QStringLiteral("high"));
         QCOMPARE(created.isMyDay, true);
+        // Verificar que #Lista inexistente se creó automáticamente y no cayó en default-tasks
+        QVERIFY(created.listId != QLatin1String("default-tasks"));
+        bool foundCreatedList = false;
+        for (const auto &l : m_repo->fetchLists().result()) {
+            if (l.id == created.listId && l.displayName == QStringLiteral("Reportes Trimestrales")) {
+                foundCreatedList = true;
+                break;
+            }
+        }
+        QVERIFY(foundCreatedList);
 
         // 3. SnoozeTask
         bool snoozeOk = m_daemon->SnoozeTask(taskId, 30);

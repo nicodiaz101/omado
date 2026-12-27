@@ -290,7 +290,11 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
-                        text: (root.parsedDraft && root.parsedDraft.targetListName) ? root.parsedDraft.targetListName : ""
+                        text: {
+                            if (!root.parsedDraft || !root.parsedDraft.targetListName) return ""
+                            const n = root.parsedDraft.targetListName
+                            return TaskListModel.hasListNamed(n) ? n : ("+ " + n)
+                        }
                         textFormat: Text.PlainText
                         color: Theme.accent
                         font.family: "iA Writer Mono"

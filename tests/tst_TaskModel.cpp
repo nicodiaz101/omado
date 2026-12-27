@@ -359,6 +359,40 @@ private slots:
 
         m_repo->deleteList(list.id).result();
     }
+
+    void testAddTaskAutoCreatesTargetList() {
+        TaskModel model(m_repo);
+        model.setCurrentListId(QStringLiteral("special-myday"));
+        QTRY_VERIFY(model.overdueCount() >= 0);
+
+        QSignalSpy spyListCreated(&model, &TaskModel::listCreated);
+        QSignalSpy spyTaskPersisted(&model, &TaskModel::taskPersisted);
+
+        model.addTask(QStringLiteral("Comprar pan #Panaderia"));
+        QTRY_COMPARE(spyListCreated.count(), 1);
+        QTRY_COMPARE(spyTaskPersisted.count(), 1);
+
+        const QString createdListId = spyListCreated.first().first().toString();
+        const QString firstTaskId = spyTaskPersisted.first().first().toString();
+        QVERIFY(!createdListId.isEmpty());
+        QVERIFY(createdListId != QLatin1String("default-tasks"));
+
+        const Task firstTask = m_repo->fetchTaskById(firstTaskId).result();
+        QCOMPARE(firstTask.title, QStringLiteral("Comprar pan"));
+        QCOMPARE(firstTask.listId, createdListId);
+
+        // Segunda tarea con mismo nombre en distinta capitalización: debe reutilizar la lista existente
+        model.addTask(QStringLiteral("Facturas #panaderia"));
+        QTRY_COMPARE(spyTaskPersisted.count(), 2);
+        QCOMPARE(spyListCreated.count(), 1);
+
+        const QString secondTaskId = spyTaskPersisted.at(1).first().toString();
+        const Task secondTask = m_repo->fetchTaskById(secondTaskId).result();
+        QCOMPARE(secondTask.title, QStringLiteral("Facturas"));
+        QCOMPARE(secondTask.listId, createdListId);
+
+        m_repo->deleteList(createdListId).result();
+    }
 };
 
 QTEST_MAIN(tst_TaskModel)

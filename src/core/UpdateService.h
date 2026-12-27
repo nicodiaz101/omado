@@ -18,6 +18,7 @@ class UpdateService : public QObject {
     Q_PROPERTY(bool requiresMajorConfirmation READ requiresMajorConfirmation NOTIFY updateStateChanged)
     Q_PROPERTY(QString releaseNotesUrl READ releaseNotesUrl NOTIFY updateStateChanged)
     Q_PROPERTY(QString installKind READ installKind NOTIFY updateStateChanged)
+    Q_PROPERTY(QString channel READ channel WRITE setChannel NOTIFY channelChanged)
     Q_PROPERTY(QString state READ state NOTIFY updateStateChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY updateStateChanged)
     Q_PROPERTY(int downloadProgress READ downloadProgress NOTIFY downloadProgressChanged)
@@ -33,6 +34,8 @@ public:
     bool requiresMajorConfirmation() const { return m_requiresMajorConfirmation; }
     QString releaseNotesUrl() const { return m_releaseNotesUrl; }
     QString installKind() const { return m_installKind; }
+    QString channel() const { return m_channel; }
+    void setChannel(const QString &channel);
     QString state() const { return m_state; }
     QString errorMessage() const { return m_errorMessage; }
     int downloadProgress() const { return m_downloadProgress; }
@@ -75,6 +78,7 @@ signals:
     void updateStateChanged();
     void downloadProgressChanged();
     void autoCheckEnabledChanged();
+    void channelChanged();
     void checkCompleted(bool updateFound, const QString &latestVersion, const QString &error);
     void applyFinished(bool success, const QString &error);
 
@@ -111,9 +115,11 @@ private:
     QString                 m_latestVersion;
     QString                 m_releaseNotesUrl;
     QString                 m_installKind;
+    QString                 m_channel = QStringLiteral("ltsc");
     QString                 m_targetBinPath;
     QString                 m_stagingRootDir;
     QString                 m_apiUrl;
+    bool                    m_apiUrlOverride = false;
     QByteArray              m_publicKeyPem;
 
     QString                 m_pkgAssetName;
@@ -136,6 +142,7 @@ private:
     bool                    m_inFlightApply = false;
 
     static constexpr const char *kDefaultApiUrl = "https://api.github.com/repos/nicodiaz101/omado/releases/latest";
+    static constexpr const char *kDefaultLtscApiUrl = "https://api.github.com/repos/nicodiaz101/omado/releases?per_page=30";
     static constexpr const char *kDefaultReleaseKeyPem =
         "-----BEGIN PUBLIC KEY-----\n"
         "MCowBQYDK2VwAyEAus1FcYtiQCcPsxRsfyPm/S816gItIyb3Bg0C6qYgdtA=\n"

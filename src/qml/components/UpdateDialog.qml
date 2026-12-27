@@ -230,6 +230,71 @@ Dialog {
             wrapMode: Text.WordWrap
         }
 
+        // Update channel selector (LTSC 2.x vs Latest)
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 6
+            Layout.rightMargin: 6
+            spacing: 8
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Update channel")
+                color: Theme.foreground
+                font.family: "iA Writer Mono"
+                font.pixelSize: 11
+            }
+
+            Row {
+                spacing: 6
+
+                Repeater {
+                    model: [
+                        { id: "ltsc", label: qsTr("LTSC (2.x)") },
+                        { id: "latest", label: qsTr("Latest (v3+)") }
+                    ]
+
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool active: Updater.channel === modelData.id
+                        height: 26
+                        width: chLabel.implicitWidth + 16
+                        radius: 6
+                        color: active
+                               ? Theme.accent
+                               : (chArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent")
+                        border.color: active ? Theme.accent : Theme.border
+                        border.width: 1
+
+                        Text {
+                            id: chLabel
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            textFormat: Text.PlainText
+                            color: active ? Theme.background : Theme.foreground
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 10
+                            font.bold: active
+                        }
+
+                        MouseArea {
+                            id: chArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !dialog.isBusy
+                            cursorShape: dialog.isBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            onClicked: {
+                                if (Updater.channel !== modelData.id) {
+                                    Updater.channel = modelData.id
+                                    Updater.checkForUpdates(true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Auto-check toggle
         Rectangle {
             Layout.fillWidth: true

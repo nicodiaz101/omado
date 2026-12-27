@@ -330,17 +330,31 @@ Rectangle {
             Layout.fillWidth: true
         }
 
-        // Footer: Login / Sync / User Info
+        // Footer: Login / Sync / User Info + always-accessible Updates button
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 40
             color: mouseAreaFooter.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.04) : "transparent"
 
+            MouseArea {
+                id: mouseAreaFooter
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (AuthManager.isAuthenticated) {
+                        userMenu.open()
+                    } else if (!AuthManager.isAuthenticating) {
+                        root.requestMsLogin()
+                    }
+                }
+            }
+
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                spacing: 8
+                anchors.rightMargin: 12
+                spacing: 6
 
                 // Indicator dot (Green when connected, Accent when authenticating)
                 Rectangle {
@@ -372,10 +386,77 @@ Rectangle {
                     elide: Text.ElideRight
                 }
 
+                // Always-accessible Updates / Channel button (works signed in or out)
+                Item {
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 4
+                        color: mouseAreaFooterUpdates.containsMouse
+                               ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.1)
+                               : "transparent"
+                    }
+
+                    AppIcon {
+                        anchors.centerIn: parent
+                        name: "arrow-down-up"
+                        size: 13
+                        color: Updater.updateAvailable ? Theme.accent : Theme.foreground
+                        opacity: Updater.updateAvailable ? 1.0 : (mouseAreaFooterUpdates.containsMouse ? 0.9 : 0.55)
+                    }
+
+                    Rectangle {
+                        visible: Updater.updateAvailable
+                        width: 6
+                        height: 6
+                        radius: 3
+                        color: Theme.accent
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.topMargin: 2
+                        anchors.rightMargin: 2
+                    }
+
+                    MouseArea {
+                        id: mouseAreaFooterUpdates
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.requestUpdates()
+                            Updater.checkForUpdates(true)
+                        }
+                    }
+
+                    ToolTip {
+                        id: footerUpdatesTip
+                        visible: mouseAreaFooterUpdates.containsMouse
+                        delay: 400
+                        text: Updater.updateAvailable
+                              ? qsTr("Update to v%1").arg(Updater.latestVersion)
+                              : qsTr("Check for updates")
+                        contentItem: Text {
+                            text: footerUpdatesTip.text
+                            textFormat: Text.PlainText
+                            color: Theme.foreground
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 10
+                        }
+                        background: Rectangle {
+                            color: Theme.surface
+                            border.color: Theme.border
+                            border.width: 1
+                            radius: 4
+                        }
+                    }
+                }
+
                 // Sync button when authenticated
                 Item {
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
                     visible: AuthManager.isAuthenticated
 
                     AppIcon {
@@ -394,20 +475,6 @@ Rectangle {
                         onClicked: {
                             SyncEngine.syncNow()
                         }
-                    }
-                }
-            }
-
-            MouseArea {
-                id: mouseAreaFooter
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (AuthManager.isAuthenticated) {
-                        userMenu.open()
-                    } else if (!AuthManager.isAuthenticating) {
-                        root.requestMsLogin()
                     }
                 }
             }

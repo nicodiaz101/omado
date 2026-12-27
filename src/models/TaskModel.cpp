@@ -471,6 +471,7 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
     QString finalRecurrence = recurrence.isEmpty() ? QStringLiteral("none") : recurrence;
     QString finalImportance = QStringLiteral("normal");
     QString targetListId;
+    QString newTargetListName;
 
     // Parsear tokens de lenguaje natural (!, #Lista, recurrencia, y fecha/hora si no se pasaron explícitamente)
     bool hasManualDate = !finalDueDate.isEmpty();
@@ -509,19 +510,47 @@ void TaskModel::addTaskWithSteps(const QString &title, const QString &dueDate, c
             finalImportance = parsed.importance;
         }
         if (parsed.hasTargetList && !parsed.targetListName.isEmpty()) {
-            if (m_cachedLists.isEmpty() && m_repo && !m_listsWatcher.isRunning()) {
-                m_listsWatcher.setFuture(m_repo->fetchLists());
-            }
-            for (const auto &l : m_cachedLists) {
-                if (l.isSpecial) continue;
-                QString emoji, name;
-                TaskListModel::parseDisplayName(l.displayName, emoji, name);
-                if (name.compare(parsed.targetListName, Qt::CaseInsensitive) == 0 ||
-                    l.displayName.compare(parsed.targetListName, Qt::CaseInsensitive) == 0) {
-                    targetListId = l.id;
-                    break;
+            QString cleanTarget = parsed.targetListName;
+            cleanTarget.remove(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f]")));
+            cleanTarget = cleanTarget.trimmed().left(64);
+            if (!cleanTarget.isEmpty()) {
+                if (m_cachedLists.isEmpty()) {
+                    m_cachedLists = m_repo->fetchLists().result();
+                }
+                auto findMatchingList = [&](const QList<TaskList> &lists) -> QString {
+                    for (const auto &l : lists) {
+                        if (l.isSpecial) continue;
+                        QString emoji, name;
+                        TaskListModel::parseDisplayName(l.displayName, emoji, name);
+                        if (name.compare(cleanTarget, Qt::CaseInsensitive) == 0 ||
+                            l.displayName.compare(cleanTarget, Qt::CaseInsensitive) == 0) {
+                            return l.id;
+                        }
+                    }
+                    return QString();
+                };
+                targetListId = findMatchingList(m_cachedLists);
+                if (targetListId.isEmpty()) {
+                    // Verificar DB fresca antes de crear para evitar duplicados por caché desactualizada
+                    const QList<TaskList> freshLists = m_repo->fetchLists().result();
+                    m_cachedLists = freshLists;
+                    targetListId = findMatchingList(freshLists);
+                }
+                if (targetListId.isEmpty()) {
+                    newTargetListName = cleanTarget;
                 }
             }
+        }
+    }
+
+    // Si #Lista no existía, crearla primero de forma síncrona antes de insertar la tarea
+    if (!newTargetListName.isEmpty()) {
+        TaskList createdList = m_repo->createList(newTargetListName).result();
+        if (!createdList.id.isEmpty()) {
+            targetListId = createdList.id;
+            m_cachedLists.append(createdList);
+            emit listCreated(createdList.id);
+            notifyDBusChange(createdList.id, false);
         }
     }
 

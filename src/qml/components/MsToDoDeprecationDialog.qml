@@ -163,7 +163,7 @@ Dialog {
             Layout.fillWidth: true
             Layout.leftMargin: 6
             Layout.rightMargin: 6
-            text: qsTr("You can still sign in during OmaDo v2.0.2 to sync your current lists and tasks through your web browser.")
+            text: qsTr("You can still sign in during OmaDo v2.0.x to sync your current lists and tasks through your web browser.")
             color: Theme.subtext
             font.family: "iA Writer Mono"
             font.pixelSize: 11

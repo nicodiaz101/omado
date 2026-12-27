@@ -33,6 +33,13 @@
 
 namespace {
 constexpr const char *kSettingAutoCheck = "updater/autoCheckEnabled";
+constexpr const char *kSettingChannel = "updater/channel";
+
+QString normalizeChannel(const QString &raw) {
+    const QString c = raw.trimmed().toLower();
+    if (c == QLatin1String("latest")) return QStringLiteral("latest");
+    return QStringLiteral("ltsc");
+}
 
 bool isAllowedHttpsHost(const QString &hostLower) {
     return hostLower == QLatin1String("api.github.com")
@@ -60,7 +67,7 @@ UpdateService::UpdateService(SyncEngine *syncEngine, QObject *parent)
     , m_publicKeyPem(QByteArray(kDefaultReleaseKeyPem))
 {
     if (m_currentVersion.isEmpty()) {
-        m_currentVersion = QStringLiteral("2.0.3");
+        m_currentVersion = QStringLiteral("2.0.4");
     }
 
     m_targetBinPath = QCoreApplication::applicationFilePath();
@@ -71,6 +78,13 @@ UpdateService::UpdateService(SyncEngine *syncEngine, QObject *parent)
 
     QSettings settings(QStringLiteral("omacom-io"), QStringLiteral("OmaDo"));
     m_autoCheckEnabled = settings.value(QLatin1String(kSettingAutoCheck), true).toBool();
+    const QString savedChannel = settings.value(QLatin1String(kSettingChannel)).toString().trimmed();
+    m_channel = savedChannel.isEmpty() ? QStringLiteral("ltsc") : normalizeChannel(savedChannel);
+    if (!m_apiUrlOverride) {
+        m_apiUrl = (m_channel == QLatin1String("ltsc"))
+            ? QString::fromLatin1(kDefaultLtscApiUrl)
+            : QString::fromLatin1(kDefaultApiUrl);
+    }
 
     m_initialTimer->setSingleShot(true);
     connect(m_initialTimer, &QTimer::timeout, this, [this]() {
@@ -126,6 +140,27 @@ void UpdateService::setAutoCheckEnabled(bool enabled) {
     emit autoCheckEnabledChanged();
 }
 
+void UpdateService::setChannel(const QString &channel) {
+    const QString normalized = normalizeChannel(channel);
+    if (m_channel == normalized) return;
+    m_channel = normalized;
+    if (!m_apiUrlOverride) {
+        m_apiUrl = (m_channel == QLatin1String("ltsc"))
+            ? QString::fromLatin1(kDefaultLtscApiUrl)
+            : QString::fromLatin1(kDefaultApiUrl);
+    }
+    m_updateAvailable = false;
+    m_latestVersion.clear();
+    m_requiresMajorConfirmation = false;
+    m_releaseNotesUrl.clear();
+    QSettings settings(QStringLiteral("omacom-io"), QStringLiteral("OmaDo"));
+    settings.setValue(QLatin1String(kSettingChannel), m_channel);
+    settings.sync();
+    persistStatusSnapshot();
+    emit channelChanged();
+    emit updateStateChanged();
+}
+
 void UpdateService::startPeriodicChecks(int initialDelayMs, int intervalMs) {
     if (!m_autoCheckEnabled) return;
     m_initialTimer->start(qMax(1000, initialDelayMs));
@@ -141,6 +176,7 @@ void UpdateService::stopPeriodicChecks() {
 void UpdateService::setApiUrlForTesting(const QString &url) {
     if (QStandardPaths::isTestModeEnabled() && !url.trimmed().isEmpty()) {
         m_apiUrl = url.trimmed();
+        m_apiUrlOverride = true;
     }
 }
 
@@ -185,6 +221,7 @@ QString UpdateService::statusJson() const {
     obj.insert(QStringLiteral("updateAvailable"), m_updateAvailable);
     obj.insert(QStringLiteral("requiresMajorConfirmation"), m_requiresMajorConfirmation);
     obj.insert(QStringLiteral("installKind"), m_installKind);
+    obj.insert(QStringLiteral("channel"), m_channel);
     obj.insert(QStringLiteral("state"), m_state);
     obj.insert(QStringLiteral("releaseNotesUrl"), m_releaseNotesUrl);
     obj.insert(QStringLiteral("error"), m_errorMessage);
@@ -420,18 +457,56 @@ void UpdateService::checkForUpdates(bool userInitiated) {
 
         QJsonParseError parseErr;
         const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseErr);
-        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (parseErr.error != QJsonParseError::NoError || (!doc.isObject() && !doc.isArray())) {
             guard->setState(QStringLiteral("error"), tr("Invalid release metadata JSON."));
             emit guard->checkCompleted(false, QString(), guard->m_errorMessage);
             return;
         }
 
-        const QJsonObject obj = doc.object();
-        if (obj.value(QStringLiteral("draft")).toBool() || obj.value(QStringLiteral("prerelease")).toBool()) {
-            guard->m_updateAvailable = false;
-            guard->setState(QStringLiteral("idle"));
-            emit guard->checkCompleted(false, QString(), QString());
-            return;
+        const QVersionNumber currentVer = QVersionNumber::fromString(guard->m_currentVersion);
+        QJsonObject obj;
+        if (doc.isArray()) {
+            // Lista de releases (/releases?per_page=30): elegir la mayor SemVer estable acorde al canal
+            const bool filterLtscMajor = (guard->m_channel == QLatin1String("ltsc"));
+            QVersionNumber bestVer;
+            bool foundCandidate = false;
+            const QJsonArray arr = doc.array();
+            for (const auto &entry : arr) {
+                if (!entry.isObject()) continue;
+                const QJsonObject rel = entry.toObject();
+                if (rel.value(QStringLiteral("draft")).toBool() || rel.value(QStringLiteral("prerelease")).toBool()) {
+                    continue;
+                }
+                QString relTag = rel.value(QStringLiteral("tag_name")).toString().trimmed();
+                if (relTag.startsWith(QLatin1Char('v')) || relTag.startsWith(QLatin1Char('V'))) {
+                    relTag = relTag.mid(1);
+                }
+                if (!isValidSemVerString(relTag)) continue;
+                const QVersionNumber candVer = QVersionNumber::fromString(relTag);
+                if (filterLtscMajor && candVer.majorVersion() != currentVer.majorVersion()) {
+                    continue;
+                }
+                if (!foundCandidate || candVer > bestVer) {
+                    bestVer = candVer;
+                    obj = rel;
+                    foundCandidate = true;
+                }
+            }
+            if (!foundCandidate) {
+                guard->m_updateAvailable = false;
+                guard->m_requiresMajorConfirmation = false;
+                guard->setState(QStringLiteral("idle"));
+                emit guard->checkCompleted(false, QString(), QString());
+                return;
+            }
+        } else {
+            obj = doc.object();
+            if (obj.value(QStringLiteral("draft")).toBool() || obj.value(QStringLiteral("prerelease")).toBool()) {
+                guard->m_updateAvailable = false;
+                guard->setState(QStringLiteral("idle"));
+                emit guard->checkCompleted(false, QString(), QString());
+                return;
+            }
         }
 
         QString tag = obj.value(QStringLiteral("tag_name")).toString().trimmed();
@@ -445,8 +520,15 @@ void UpdateService::checkForUpdates(bool userInitiated) {
             return;
         }
 
-        const QVersionNumber currentVer = QVersionNumber::fromString(guard->m_currentVersion);
         const QVersionNumber latestVer = QVersionNumber::fromString(tag);
+
+        if (guard->m_channel == QLatin1String("ltsc") && latestVer.majorVersion() != currentVer.majorVersion()) {
+            guard->m_updateAvailable = false;
+            guard->m_requiresMajorConfirmation = false;
+            guard->setState(QStringLiteral("idle"));
+            emit guard->checkCompleted(false, tag, QString());
+            return;
+        }
 
         guard->m_latestVersion = tag;
         guard->m_releaseNotesUrl = obj.value(QStringLiteral("html_url")).toString();

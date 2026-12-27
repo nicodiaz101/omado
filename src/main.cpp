@@ -134,7 +134,7 @@ int main(int argc, char *argv[])
             quickAddInitialText = textParts.join(QLatin1Char(' '));
             break;
         } else if (arg == "--version" || arg == "-v") {
-            QTextStream(stdout) << "OmaDo v2.0.3 (Omarchy 4.5)" << Qt::endl;
+            QTextStream(stdout) << "OmaDo v2.0.4 (Omarchy 4.5)" << Qt::endl;
             return 0;
         } else if (arg == "--help" || arg == "-h") {
             QTextStream(stdout) << "Uso: omado [opciones] [comando]\n\n"
@@ -165,7 +165,7 @@ int main(int argc, char *argv[])
         QCoreApplication app(argc, argv);
         app.setOrganizationName("omacom-io");
         app.setApplicationName("OmaDo");
-        app.setApplicationVersion("2.0.3");
+        app.setApplicationVersion("2.0.4");
 
         Database db;
         if (!db.initialize()) {
@@ -180,7 +180,7 @@ int main(int argc, char *argv[])
         QCoreApplication app(argc, argv);
         app.setOrganizationName("omacom-io");
         app.setApplicationName("OmaDo");
-        app.setApplicationVersion("2.0.3");
+        app.setApplicationVersion("2.0.4");
 
         // Instalar traductor en vivo para notificaciones localizadas desde el daemon
         Translator daemonTranslator(nullptr, &app);
@@ -255,7 +255,7 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     app.setOrganizationName("omacom-io");
     app.setApplicationName("OmaDo");
-    app.setApplicationVersion("2.0.3");
+    app.setApplicationVersion("2.0.4");
     app.setDesktopFileName(QStringLiteral("omado"));
     QIcon appIcon = QIcon::fromTheme(QStringLiteral("omado"), QIcon(QStringLiteral(":/OmaDo/icons/omado.svg")));
     if (appIcon.isNull()) {
@@ -298,6 +298,7 @@ int main(int argc, char *argv[])
     QObject::connect(listModel, &QAbstractItemModel::rowsInserted, taskModel, &TaskModel::refreshCachedLists);
     QObject::connect(listModel, &QAbstractItemModel::rowsRemoved, taskModel, &TaskModel::refreshCachedLists);
     QObject::connect(listModel, &QAbstractItemModel::dataChanged, taskModel, &TaskModel::refreshCachedLists);
+    QObject::connect(taskModel, &TaskModel::listCreated, listModel, &TaskListModel::loadLists);
 
     QObject::connect(syncEngine, &SyncEngine::syncFinished, listModel, [listModel, taskModel](bool ok, const QString &) {
         if (ok) {

@@ -108,6 +108,7 @@ signals:
     void hideCompletedChanged();
     void sortByDueDateChanged();
     void taskPersisted(const QString &taskId);
+    void listCreated(const QString &listId);
 
 private:
     LocalRepository *m_repo = nullptr;

@@ -40,6 +40,7 @@ public:
     Q_INVOKABLE void deleteList(const QString &id);
     Q_INVOKABLE QString getListIcon(const QString &id) const;
     Q_INVOKABLE QString getListName(const QString &id) const;
+    Q_INVOKABLE bool hasListNamed(const QString &name) const;
     
 private:
     LocalRepository *m_repo = nullptr;
