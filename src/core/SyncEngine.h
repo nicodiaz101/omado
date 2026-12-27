@@ -14,6 +14,7 @@
 
 class KeychainStore;
 class LocalRepository;
+class QrImageProvider;
 
 class SyncEngine : public QObject {
     Q_OBJECT
@@ -30,6 +31,10 @@ class SyncEngine : public QObject {
     Q_PROPERTY(QVariantList peers READ peers NOTIFY peersChanged)
     Q_PROPERTY(QString joinUri READ joinUri NOTIFY meshStateChanged)
     Q_PROPERTY(int qrVersion READ qrVersion NOTIFY meshStateChanged)
+    Q_PROPERTY(bool isPairingActive READ isPairingActive NOTIFY pairingStateChanged)
+    Q_PROPERTY(QString pairingUri READ pairingUri NOTIFY pairingStateChanged)
+    Q_PROPERTY(int pairingSecondsLeft READ pairingSecondsLeft NOTIFY pairingStateChanged)
+    Q_PROPERTY(int pairQrVersion READ pairQrVersion NOTIFY pairingStateChanged)
     Q_PROPERTY(QString meshError READ meshError NOTIFY meshErrorChanged)
 
 public:
@@ -37,6 +42,10 @@ public:
     static constexpr int kTieBreakWaitMs = 1500;
     static constexpr int kTieBreakJitterMaxMs = 300;
     static constexpr int kCompactionIntervalMs = 86'400'000; // 24 h
+    static constexpr int kReversePairingTtlSec = 120;
+    static constexpr int kReversePairingMaxFailures = 3;
+    static constexpr quint32 kMaxPairFrameLen = 65536;
+    static constexpr int kPairSocketTimeoutMs = 10000;
 
     explicit SyncEngine(LocalRepository *repo = nullptr,
                         bool isDaemonMode = false,
@@ -44,6 +53,7 @@ public:
     ~SyncEngine() override;
 
     void setKeychainStore(KeychainStore *keychain);
+    void setQrImageProvider(QrImageProvider *qrProvider);
     void initializeMesh(const QString &pendingIdentityPrivKeyB64 = QString(),
                         quint16 preferredPort = kDefaultMeshPort,
                         bool enableDiscovery = true);
@@ -62,6 +72,11 @@ public:
     QVariantList peers() const { return m_peersList; }
     QString joinUri() const { return generateJoinUri(); }
     int qrVersion() const { return m_qrVersion; }
+    bool isPairingActive() const { return m_pairServer != nullptr && m_pairServer->isListening() && !m_pairingUri.isEmpty(); }
+    QString pairingUri() const { return m_pairingUri; }
+    int pairingSecondsLeft() const { return m_pairingSecondsLeft; }
+    int pairQrVersion() const { return m_pairQrVersion; }
+    quint16 pairingPort() const { return m_pairServer ? m_pairServer->serverPort() : 0; }
     QString meshError() const { return m_meshError; }
 
     Q_INVOKABLE void syncNow();
@@ -73,6 +88,10 @@ public:
     Q_INVOKABLE void createMeshGroup(const QString &deviceName = QString());
     bool joinMeshFromUri(const QString &uri, QString *errorOut);
     Q_INVOKABLE bool joinMesh(const QString &uri);
+    Q_INVOKABLE bool startReversePairing(const QString &deviceName = QString(),
+                                         const QString &preferredIp = QString(),
+                                         quint16 preferredPort = 0);
+    Q_INVOKABLE void stopReversePairing();
     Q_INVOKABLE void leaveMeshGroup();
     Q_INVOKABLE QString generateJoinUri(const QString &preferredIp = QString()) const;
     Q_INVOKABLE void syncWithPeer(const QString &ip, quint16 port, const QString &expectedPeerId = QString());
@@ -98,6 +117,8 @@ signals:
     void syncStarted();
     void syncFinished(bool success, const QString &message);
     void meshStateChanged();
+    void pairingStateChanged();
+    void reversePairingCompleted(const QString &inviterDeviceName);
     void meshErrorChanged();
     void peersChanged();
     void remoteDataApplied(int appliedCount);
@@ -119,10 +140,17 @@ private slots:
     void onSessionSyncCompleted(const MeshPeerSession::SyncSummary &summary);
     void onSessionFailed(const QString &peerDeviceId, const QString &errorCode);
     void onSessionClosed(MeshPeerSession *session);
+    void onPairingIncomingConnection();
+    void onPairingCountdownTick();
     void runTombstoneCompaction();
 
 private:
     MeshPeerSession::LocalIdentity buildLocalIdentity() const;
+    void applyJoinedMesh(MeshCrypto::JoinUriParams &&params);
+    void handlePairingSocketReadyRead(QTcpSocket *sock);
+    void cleanupPairingSocket(QTcpSocket *sock);
+    void recordPairingFailure(QTcpSocket *sock, const QString &reason);
+    void notifyDaemonSyncWithPeer(const QString &ip, quint16 port, const QString &expectedPeerId);
     void startNetworkServices(quint16 preferredPort, bool enableDiscovery);
     void stopNetworkServices();
     bool startTcpServer(quint16 preferredPort);
@@ -135,17 +163,30 @@ private:
     void loadKeychainAndStart(const QString &pendingPrivB64, quint16 preferredPort, bool enableDiscovery);
     void activateLoadedCredentials(quint16 preferredPort, bool enableDiscovery);
     void notifyDaemonReloadMesh();
+    void updateJoinQrPayload();
+    void updatePairQrPayload();
     void pollRemoteMeshStatus();
     void setMeshError(const QString &err);
     static QString pickBestLanIpv4();
 
     LocalRepository               *m_repo = nullptr;
     KeychainStore                 *m_keychain = nullptr;
+    QrImageProvider               *m_qrProvider = nullptr;
     QTcpServer                    *m_server = nullptr;
     AvahiDiscoveryService         *m_discovery = nullptr;
     QTimer                        *m_timer = nullptr;
     QTimer                        *m_debounceTimer = nullptr;
     QTimer                        *m_compactionTimer = nullptr;
+    QTcpServer                    *m_pairServer = nullptr;
+    QTimer                        *m_pairCountdownTimer = nullptr;
+    MeshCrypto::X25519KeyPair      m_pairEphKeys;
+    MeshCrypto::SecretBytes        m_pairToken;
+    QString                        m_pairingUri;
+    int                            m_pairingSecondsLeft = 0;
+    int                            m_pairQrVersion = 0;
+    int                            m_pairFailedAttempts = 0;
+    QSet<QTcpSocket *>             m_pairSockets;
+    QHash<QTcpSocket *, QByteArray> m_pairBuffers;
 
     bool                           m_isDaemonMode = false;
     bool                           m_isSyncing = false;

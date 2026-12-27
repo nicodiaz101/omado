@@ -20,8 +20,11 @@ static constexpr int kAeadTagSize = 16;
 static constexpr int kSeqNumSize = 8;
 static constexpr int kGroupIdSize = 16;
 static constexpr int kMdnsGroupHintSize = 8;
+static constexpr int kPairTokenSize = 16;
 static constexpr int kContractVersion = 1;
 static constexpr quint8 kFrameTypeAead = 0x10;
+static constexpr quint8 kFrameTypePairOffer = 0x20;
+static constexpr quint8 kFrameTypePairAck = 0x21;
 
 // Contenedor seguro que limpia su memoria con OPENSSL_cleanse al destruirse o reasignarse.
 struct SecretBytes {
@@ -78,6 +81,23 @@ struct JoinUriParams {
     quint16 port = 0;     // 0 si no está especificado
     QString deviceId;     // UUIDv4 opcional del emisor
     QString deviceName;   // Nombre legible opcional del emisor
+};
+
+struct PairUriParams {
+    int         contractVersion = kContractVersion;
+    QByteArray  ephemeralPubKey; // 32 bytes X25519
+    SecretBytes pairToken;       // 16 bytes CSPRNG
+    QString     ip;              // IPv4 o IPv6 literal requerido
+    quint16     port = 0;        // 1..65535 requerido
+    QString     deviceId;        // UUIDv4 opcional del receptor
+    QString     deviceName;      // Nombre legible opcional del receptor
+};
+
+struct PairAckInfo {
+    int     contractVersion = kContractVersion;
+    bool    ok = false;
+    QString deviceId;
+    QString deviceName;
 };
 
 // Base64URL sin padding (RFC 4648 §5) con validación estricta.
@@ -149,6 +169,53 @@ QString buildJoinUri(const QByteArray &groupKey32,
                      const QString &issuerDeviceId,
                      const QString &issuerDeviceName);
 bool parseJoinUri(const QString &uri, JoinUriParams &out, QString *errorOut = nullptr);
+
+// Reverse QR Pairing: omado-mesh://pair?v=1&pk=...&tk=...&ip=...&p=...&did=...&dn=...
+QString buildPairUri(const QByteArray &ephemeralPubKey32,
+                     const QByteArray &pairToken16,
+                     const QString &ip,
+                     quint16 port,
+                     const QString &deviceId,
+                     const QString &deviceName);
+bool parsePairUri(const QString &uri, PairUriParams &out, QString *errorOut = nullptr);
+
+bool derivePairKeys(const QByteArray &dhShared32,
+                    const QByteArray &pairToken16,
+                    SecretBytes &outOfferKey32,
+                    SecretBytes &outAckKey32,
+                    QString *errorOut = nullptr);
+
+bool sealPairOffer(const QByteArray &joinerEphPub32,
+                   const QByteArray &pairToken16,
+                   const JoinUriParams &invite,
+                   QByteArray &outInviterEphPub32,
+                   SecretBytes &outAckKey32,
+                   QByteArray &outPayload,
+                   QString *errorOut = nullptr);
+
+bool openPairOffer(const QByteArray &joinerEphPriv32,
+                   const QByteArray &joinerEphPub32,
+                   const QByteArray &pairToken16,
+                   const QByteArray &payload,
+                   JoinUriParams &outInvite,
+                   QByteArray &outInviterEphPub32,
+                   SecretBytes &outAckKey32,
+                   QString *errorOut = nullptr);
+
+bool sealPairAck(const QByteArray &ackKey32,
+                 const QByteArray &joinerEphPub32,
+                 const QByteArray &inviterEphPub32,
+                 const QString &joinerDeviceId,
+                 const QString &joinerDeviceName,
+                 QByteArray &outPayload,
+                 QString *errorOut = nullptr);
+
+bool openPairAck(const QByteArray &ackKey32,
+                 const QByteArray &joinerEphPub32,
+                 const QByteArray &inviterEphPub32,
+                 const QByteArray &payload,
+                 PairAckInfo &outAck,
+                 QString *errorOut = nullptr);
 
 // Ayudantes de validación y limpieza.
 bool isValidUuidV4(const QString &uuid);

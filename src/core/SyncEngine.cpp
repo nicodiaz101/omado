@@ -1,5 +1,6 @@
 #include "SyncEngine.h"
 #include "KeychainStore.h"
+#include "QrImageProvider.h"
 #include "../models/LocalRepository.h"
 
 #include <QClipboard>
@@ -18,6 +19,7 @@
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QtEndian>
 
 SyncEngine::SyncEngine(LocalRepository *repo, bool isDaemonMode, QObject *parent)
     : QObject(parent)
@@ -25,11 +27,14 @@ SyncEngine::SyncEngine(LocalRepository *repo, bool isDaemonMode, QObject *parent
     , m_timer(new QTimer(this))
     , m_debounceTimer(new QTimer(this))
     , m_compactionTimer(new QTimer(this))
+    , m_pairCountdownTimer(new QTimer(this))
     , m_isDaemonMode(isDaemonMode) {
     m_debounceTimer->setSingleShot(true);
     connect(m_debounceTimer, &QTimer::timeout, this, &SyncEngine::syncNow);
     connect(m_timer, &QTimer::timeout, this, &SyncEngine::syncNow);
     connect(m_compactionTimer, &QTimer::timeout, this, &SyncEngine::runTombstoneCompaction);
+    m_pairCountdownTimer->setInterval(1000);
+    connect(m_pairCountdownTimer, &QTimer::timeout, this, &SyncEngine::onPairingCountdownTick);
 
     if (!m_isDaemonMode && !QStandardPaths::isTestModeEnabled()) {
         QDBusConnection bus = QDBusConnection::sessionBus();
@@ -49,6 +54,8 @@ SyncEngine::SyncEngine(LocalRepository *repo, bool isDaemonMode, QObject *parent
 }
 
 SyncEngine::~SyncEngine() {
+    m_qrProvider = nullptr;
+    stopReversePairing();
     stopNetworkServices();
     m_identityPrivSeed32.cleanse();
     m_groupMasterKey.cleanse();
@@ -57,6 +64,30 @@ SyncEngine::~SyncEngine() {
 
 void SyncEngine::setKeychainStore(KeychainStore *keychain) {
     m_keychain = keychain;
+}
+
+void SyncEngine::setQrImageProvider(QrImageProvider *qrProvider) {
+    m_qrProvider = qrProvider;
+    updateJoinQrPayload();
+    updatePairQrPayload();
+}
+
+void SyncEngine::updateJoinQrPayload() {
+    if (!m_qrProvider) return;
+    if (isLinked()) {
+        m_qrProvider->setPayloadForKey(QStringLiteral("join"), generateJoinUri());
+    } else {
+        m_qrProvider->clearPayloadForKey(QStringLiteral("join"));
+    }
+}
+
+void SyncEngine::updatePairQrPayload() {
+    if (!m_qrProvider) return;
+    if (isPairingActive()) {
+        m_qrProvider->setPayloadForKey(QStringLiteral("pair"), m_pairingUri);
+    } else {
+        m_qrProvider->clearPayloadForKey(QStringLiteral("pair"));
+    }
 }
 
 void SyncEngine::initializeMesh(const QString &pendingIdentityPrivKeyB64,
@@ -190,6 +221,7 @@ void SyncEngine::activateLoadedCredentials(quint16 preferredPort, bool enableDis
         startNetworkServices(preferredPort, enableDiscovery);
     }
     m_qrVersion++;
+    updateJoinQrPayload();
     emit meshStateChanged();
 }
 
@@ -370,6 +402,7 @@ void SyncEngine::pollRemoteMeshStatus() {
     }
     if (stateDiff) {
         m_qrVersion++;
+        updateJoinQrPayload();
         emit meshStateChanged();
     }
     if (peersDiff) emit peersChanged();
@@ -384,6 +417,19 @@ void SyncEngine::notifyDaemonReloadMesh() {
         QStringLiteral("/io/omarchy/OmaDo"),
         QStringLiteral("io.omarchy.OmaDo"),
         QStringLiteral("ReloadMeshState"));
+    bus.send(call);
+}
+
+void SyncEngine::notifyDaemonSyncWithPeer(const QString &ip, quint16 port, const QString &expectedPeerId) {
+    if (m_isDaemonMode || QStandardPaths::isTestModeEnabled() || ip.trimmed().isEmpty() || port == 0) return;
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) return;
+    QDBusMessage call = QDBusMessage::createMethodCall(
+        QStringLiteral("io.omarchy.OmaDo"),
+        QStringLiteral("/io/omarchy/OmaDo"),
+        QStringLiteral("io.omarchy.OmaDo"),
+        QStringLiteral("SyncWithPeer"));
+    call << ip.trimmed() << static_cast<int>(port) << expectedPeerId.trimmed().toLower();
     bus.send(call);
 }
 
@@ -464,6 +510,7 @@ bool SyncEngine::startTcpServer(quint16 preferredPort) {
         }
     }
     m_listenPort = m_server->serverPort();
+    updateJoinQrPayload();
     emit meshStateChanged();
     return true;
 }
@@ -832,6 +879,7 @@ void SyncEngine::finishSyncRunIfIdle(bool success, const QString &message) {
 
 void SyncEngine::createMeshGroup(const QString &deviceName) {
     if (!m_repo) return;
+    stopReversePairing();
     setMeshError(QString());
     if (!deviceName.trimmed().isEmpty()) {
         m_deviceName = deviceName.trimmed();
@@ -858,6 +906,44 @@ void SyncEngine::createMeshGroup(const QString &deviceName) {
     activateLoadedCredentials(m_preferredPort, m_enableDiscovery);
 }
 
+void SyncEngine::applyJoinedMesh(MeshCrypto::JoinUriParams &&params) {
+    const QString peerIp = params.ip;
+    const quint16 peerPort = params.port;
+    const QString peerDid = params.deviceId;
+
+    m_groupMasterKey = std::move(params.groupKey);
+    const QString gkB64 = MeshCrypto::toBase64UrlNoPad(m_groupMasterKey.data);
+    if (m_repo) {
+        m_repo->clearMeshPeers().waitForFinished();
+    }
+    if (m_keychain && !m_testModeOverride) {
+        QPointer<SyncEngine> guard(this);
+        m_keychain->writeKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey), gkB64,
+                             [guard, peerIp, peerPort, peerDid](bool ok, const QString &err) {
+            if (!guard) return;
+            if (!ok) {
+                guard->setMeshError(err);
+                return;
+            }
+            guard->notifyDaemonReloadMesh();
+            if (!guard->m_isDaemonMode) {
+                guard->refreshMeshStatus();
+                if (!peerIp.isEmpty() && peerPort > 0) {
+                    QTimer::singleShot(600, guard.data(), [guard, peerIp, peerPort, peerDid]() {
+                        if (!guard) return;
+                        guard->notifyDaemonSyncWithPeer(peerIp, peerPort, peerDid);
+                    });
+                }
+            }
+        });
+    }
+    activateLoadedCredentials(m_preferredPort, m_enableDiscovery);
+
+    if (m_isDaemonMode && !peerIp.isEmpty() && peerPort > 0) {
+        dialPeerNow(peerIp, peerPort, peerDid);
+    }
+}
+
 bool SyncEngine::joinMeshFromUri(const QString &uri, QString *errorOut) {
     setMeshError(QString());
     MeshCrypto::JoinUriParams params;
@@ -868,31 +954,8 @@ bool SyncEngine::joinMeshFromUri(const QString &uri, QString *errorOut) {
         return false;
     }
 
-    m_groupMasterKey = std::move(params.groupKey);
-    const QString gkB64 = MeshCrypto::toBase64UrlNoPad(m_groupMasterKey.data);
-    if (m_repo) {
-        m_repo->clearMeshPeers().waitForFinished();
-    }
-    if (m_keychain && !m_testModeOverride) {
-        QPointer<SyncEngine> guard(this);
-        m_keychain->writeKey(QLatin1String(KeychainStore::kKeyMeshGroupMasterKey), gkB64,
-                             [guard](bool ok, const QString &err) {
-            if (!guard) return;
-            if (!ok) {
-                guard->setMeshError(err);
-                return;
-            }
-            guard->notifyDaemonReloadMesh();
-            if (!guard->m_isDaemonMode) {
-                guard->refreshMeshStatus();
-            }
-        });
-    }
-    activateLoadedCredentials(m_preferredPort, m_enableDiscovery);
-
-    if (m_isDaemonMode && !params.ip.isEmpty() && params.port > 0) {
-        dialPeerNow(params.ip, params.port, params.deviceId);
-    }
+    stopReversePairing();
+    applyJoinedMesh(std::move(params));
     return true;
 }
 
@@ -905,7 +968,268 @@ bool SyncEngine::joinMesh(const QString &uri) {
     return ok;
 }
 
+bool SyncEngine::startReversePairing(const QString &deviceName,
+                                     const QString &preferredIp,
+                                     quint16 preferredPort) {
+    if (isLinked()) {
+        setMeshError(QStringLiteral("This device is already linked to a mesh."));
+        return false;
+    }
+
+    stopReversePairing();
+    setMeshError(QString());
+
+    if (!deviceName.trimmed().isEmpty()) {
+        m_deviceName = deviceName.trimmed();
+        if (m_repo) {
+            m_repo->updateLocalDeviceName(m_deviceName).waitForFinished();
+        }
+    }
+    if (m_deviceId.isEmpty() && m_repo) {
+        const LocalDeviceInfo info = m_repo->fetchLocalDevice().result();
+        m_deviceId = info.deviceId.trimmed().toLower();
+        if (m_deviceName.isEmpty()) {
+            m_deviceName = info.deviceName.isEmpty() ? QSysInfo::machineHostName() : info.deviceName;
+        }
+    }
+
+    m_pairEphKeys = MeshCrypto::generateX25519KeyPair();
+    QByteArray tokenRaw;
+    if (!m_pairEphKeys.ok || !MeshCrypto::generateRandomBytes(MeshCrypto::kPairTokenSize, tokenRaw)) {
+        m_pairEphKeys.cleanse();
+        MeshCrypto::cleanseByteArray(tokenRaw);
+        setMeshError(QStringLiteral("Failed to generate ephemeral pairing keys."));
+        return false;
+    }
+    m_pairToken = MeshCrypto::SecretBytes(std::move(tokenRaw));
+
+    m_pairServer = new QTcpServer(this);
+    connect(m_pairServer, &QTcpServer::newConnection, this, &SyncEngine::onPairingIncomingConnection);
+
+    bool listening = false;
+    if (preferredPort > 0) {
+        listening = m_pairServer->listen(QHostAddress::Any, preferredPort);
+    } else if (!m_testModeOverride) {
+        listening = m_pairServer->listen(QHostAddress::Any, kDefaultMeshPort);
+        if (!listening) {
+            listening = m_pairServer->listen(QHostAddress::Any, 0);
+        }
+    } else {
+        listening = m_pairServer->listen(QHostAddress::LocalHost, 0);
+    }
+
+    if (!listening) {
+        const QString err = m_pairServer->errorString();
+        stopReversePairing();
+        setMeshError(QStringLiteral("Could not start pairing listener: %1").arg(err));
+        return false;
+    }
+
+    const QString ip = preferredIp.trimmed().isEmpty() ? pickBestLanIpv4() : preferredIp.trimmed();
+    m_pairingUri = MeshCrypto::buildPairUri(
+        m_pairEphKeys.publicKey,
+        m_pairToken.data,
+        ip,
+        m_pairServer->serverPort(),
+        m_deviceId,
+        m_deviceName);
+    if (m_pairingUri.isEmpty()) {
+        stopReversePairing();
+        setMeshError(QStringLiteral("Could not build pairing QR URI (no valid LAN IP)."));
+        return false;
+    }
+
+    m_pairingSecondsLeft = kReversePairingTtlSec;
+    m_pairFailedAttempts = 0;
+    m_pairQrVersion++;
+    updatePairQrPayload();
+    m_pairCountdownTimer->start();
+    emit pairingStateChanged();
+    return true;
+}
+
+void SyncEngine::stopReversePairing() {
+    const bool wasActive = isPairingActive() || m_pairServer != nullptr || !m_pairingUri.isEmpty() || m_pairingSecondsLeft > 0;
+
+    if (m_pairCountdownTimer) {
+        m_pairCountdownTimer->stop();
+    }
+
+    const QList<QTcpSocket *> sockets = m_pairSockets.values();
+    m_pairSockets.clear();
+    m_pairBuffers.clear();
+    for (QTcpSocket *s : sockets) {
+        if (!s) continue;
+        s->disconnect(this);
+        s->abort();
+        s->deleteLater();
+    }
+
+    if (m_pairServer) {
+        m_pairServer->close();
+        m_pairServer->deleteLater();
+        m_pairServer = nullptr;
+    }
+
+    m_pairEphKeys.cleanse();
+    m_pairEphKeys.publicKey.clear();
+    m_pairEphKeys.ok = false;
+    m_pairToken.cleanse();
+    MeshCrypto::cleanseString(m_pairingUri);
+    m_pairingSecondsLeft = 0;
+    m_pairFailedAttempts = 0;
+
+    if (wasActive) {
+        m_pairQrVersion++;
+        updatePairQrPayload();
+        emit pairingStateChanged();
+    }
+}
+
+void SyncEngine::onPairingCountdownTick() {
+    if (!isPairingActive()) {
+        stopReversePairing();
+        return;
+    }
+    m_pairingSecondsLeft = qMax(0, m_pairingSecondsLeft - 1);
+    if (m_pairingSecondsLeft <= 0) {
+        stopReversePairing();
+        return;
+    }
+    emit pairingStateChanged();
+}
+
+void SyncEngine::onPairingIncomingConnection() {
+    if (!m_pairServer) return;
+    while (m_pairServer && m_pairServer->hasPendingConnections()) {
+        QTcpSocket *sock = m_pairServer->nextPendingConnection();
+        if (!sock) continue;
+        if (!isPairingActive() || m_pairSockets.size() >= 4) {
+            sock->abort();
+            sock->deleteLater();
+            continue;
+        }
+
+        sock->setParent(this);
+        m_pairSockets.insert(sock);
+        m_pairBuffers.insert(sock, QByteArray());
+
+        QPointer<QTcpSocket> sockGuard(sock);
+        QPointer<SyncEngine> selfGuard(this);
+        connect(sock, &QTcpSocket::readyRead, this, [selfGuard, sockGuard]() {
+            if (!selfGuard || !sockGuard) return;
+            selfGuard->handlePairingSocketReadyRead(sockGuard.data());
+        });
+        connect(sock, &QTcpSocket::disconnected, this, [selfGuard, sockGuard]() {
+            if (!selfGuard || !sockGuard) return;
+            selfGuard->cleanupPairingSocket(sockGuard.data());
+        });
+        connect(sock, &QTcpSocket::errorOccurred, this, [selfGuard, sockGuard](QAbstractSocket::SocketError) {
+            if (!selfGuard || !sockGuard) return;
+            selfGuard->cleanupPairingSocket(sockGuard.data());
+        });
+
+        QTimer::singleShot(kPairSocketTimeoutMs, sock, [selfGuard, sockGuard]() {
+            if (!selfGuard || !sockGuard) return;
+            if (selfGuard->m_pairSockets.contains(sockGuard.data())) {
+                selfGuard->cleanupPairingSocket(sockGuard.data());
+            }
+        });
+    }
+}
+
+void SyncEngine::cleanupPairingSocket(QTcpSocket *sock) {
+    if (!sock) return;
+    m_pairSockets.remove(sock);
+    m_pairBuffers.remove(sock);
+    sock->disconnect(this);
+    sock->close();
+    sock->deleteLater();
+}
+
+void SyncEngine::recordPairingFailure(QTcpSocket *sock, const QString &reason) {
+    qWarning() << "[SyncEngine] Reverse pairing rejected:" << reason;
+    cleanupPairingSocket(sock);
+    m_pairFailedAttempts++;
+    if (m_pairFailedAttempts >= kReversePairingMaxFailures) {
+        stopReversePairing();
+        setMeshError(QStringLiteral("Too many invalid pairing attempts. Generate a new QR code."));
+    }
+}
+
+void SyncEngine::handlePairingSocketReadyRead(QTcpSocket *sock) {
+    if (!sock || !m_pairSockets.contains(sock) || !isPairingActive()) return;
+
+    QByteArray &buf = m_pairBuffers[sock];
+    buf.append(sock->readAll());
+    if (buf.size() > static_cast<int>(kMaxPairFrameLen) + 4) {
+        recordPairingFailure(sock, QStringLiteral("ERR_PAIR_FRAME_TOO_LARGE"));
+        return;
+    }
+    if (buf.size() < 4) return;
+
+    const quint32 totalLen = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(buf.constData()));
+    if (totalLen < 1 || totalLen > kMaxPairFrameLen) {
+        recordPairingFailure(sock, QStringLiteral("ERR_PAIR_INVALID_LEN"));
+        return;
+    }
+    if (buf.size() < static_cast<int>(4 + totalLen)) return;
+
+    const quint8 frameType = static_cast<quint8>(buf.at(4));
+    const QByteArray payload = buf.mid(5, static_cast<int>(totalLen) - 1);
+    buf.clear();
+
+    if (frameType != MeshCrypto::kFrameTypePairOffer) {
+        recordPairingFailure(sock, QStringLiteral("ERR_PAIR_UNEXPECTED_FRAME"));
+        return;
+    }
+
+    MeshCrypto::JoinUriParams invite;
+    QByteArray inviterEphPub;
+    MeshCrypto::SecretBytes ackKey;
+    QString err;
+    if (!MeshCrypto::openPairOffer(m_pairEphKeys.privateKey.data,
+                                   m_pairEphKeys.publicKey,
+                                   m_pairToken.data,
+                                   payload,
+                                   invite,
+                                   inviterEphPub,
+                                   ackKey,
+                                   &err)) {
+        recordPairingFailure(sock, err);
+        return;
+    }
+
+    // Enviar PAIR_ACK cifrado antes de cerrar el listener temporal
+    QByteArray ackPayload;
+    if (MeshCrypto::sealPairAck(ackKey.data,
+                                m_pairEphKeys.publicKey,
+                                inviterEphPub,
+                                m_deviceId,
+                                m_deviceName,
+                                ackPayload)) {
+        QByteArray frame;
+        frame.reserve(5 + ackPayload.size());
+        uchar lenBuf[4] = {};
+        qToBigEndian(static_cast<quint32>(1 + ackPayload.size()), lenBuf);
+        frame.append(reinterpret_cast<const char *>(lenBuf), 4);
+        frame.append(static_cast<char>(MeshCrypto::kFrameTypePairAck));
+        frame.append(ackPayload);
+        sock->write(frame);
+        sock->flush();
+        sock->waitForBytesWritten(300);
+    }
+    ackKey.cleanse();
+
+    const QString inviterName = invite.deviceName;
+    // Liberar puerto 47831 y limpiar claves efímeras antes de activar la malla / notificar al daemon
+    stopReversePairing();
+    applyJoinedMesh(std::move(invite));
+    emit reversePairingCompleted(inviterName);
+}
+
 void SyncEngine::leaveMeshGroup() {
+    stopReversePairing();
     setMeshError(QString());
     stopNetworkServices();
     m_groupMasterKey.cleanse();
@@ -927,6 +1251,7 @@ void SyncEngine::leaveMeshGroup() {
     m_knownPeerCount = 0;
     m_peersList.clear();
     m_qrVersion++;
+    updateJoinQrPayload();
     emit peersChanged();
     emit meshStateChanged();
 }

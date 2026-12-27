@@ -1,6 +1,8 @@
 #include "MeshCrypto.h"
 
 #include <QHostAddress>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QUrl>
 #include <QUrlQuery>
@@ -35,6 +37,10 @@ constexpr const char *kInfoC2SKey = "omado-v1-c2s-key";
 constexpr const char *kInfoS2CKey = "omado-v1-s2c-key";
 constexpr const char *kInfoC2SIv = "omado-v1-c2s-iv";
 constexpr const char *kInfoS2CIv = "omado-v1-s2c-iv";
+constexpr const char *kInfoPairOfferKey = "omado-v1-pair-offer-key";
+constexpr const char *kInfoPairAckKey = "omado-v1-pair-ack-key";
+constexpr const char *kAadPairOfferPrefix = "omado-v1-pair-offer";
+constexpr const char *kAadPairAckPrefix = "omado-v1-pair-ack";
 
 const QRegularExpression &strictBase64UrlRe() {
     static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9_-]*$"));
@@ -836,6 +842,614 @@ bool parseJoinUri(const QString &uri, JoinUriParams &out, QString *errorOut) {
     out.port = portVal;
     out.deviceId = didStr;
     out.deviceName = dnStr;
+    return true;
+}
+
+namespace {
+
+bool aes256GcmSealRaw(const QByteArray &key32,
+                      const QByteArray &iv12,
+                      const QByteArray &aad,
+                      const QByteArray &plaintext,
+                      QByteArray &outCiphertextAndTag,
+                      QString *errorOut) {
+    if (key32.size() != MeshCrypto::kAeadKeySize || iv12.size() != MeshCrypto::kAeadNonceSize) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid AES-256-GCM key or IV size");
+        return false;
+    }
+
+    EvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free);
+    if (!ctx) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to create cipher context");
+        return false;
+    }
+
+    if (EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1
+        || EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, MeshCrypto::kAeadNonceSize, nullptr) != 1
+        || EVP_EncryptInit_ex(ctx.get(),
+                              nullptr,
+                              nullptr,
+                              reinterpret_cast<const unsigned char *>(key32.constData()),
+                              reinterpret_cast<const unsigned char *>(iv12.constData())) != 1) {
+        if (errorOut) *errorOut = QStringLiteral("AES-256-GCM encrypt init failed");
+        return false;
+    }
+
+    int len = 0;
+    if (!aad.isEmpty()) {
+        if (EVP_EncryptUpdate(ctx.get(),
+                              nullptr,
+                              &len,
+                              reinterpret_cast<const unsigned char *>(aad.constData()),
+                              aad.size()) != 1) {
+            if (errorOut) *errorOut = QStringLiteral("AES-256-GCM AAD update failed");
+            return false;
+        }
+    }
+
+    QByteArray ciphertext(plaintext.size(), Qt::Uninitialized);
+    int totalLen = 0;
+    if (!plaintext.isEmpty()) {
+        if (EVP_EncryptUpdate(ctx.get(),
+                              reinterpret_cast<unsigned char *>(ciphertext.data()),
+                              &len,
+                              reinterpret_cast<const unsigned char *>(plaintext.constData()),
+                              plaintext.size()) != 1) {
+            if (errorOut) *errorOut = QStringLiteral("AES-256-GCM encrypt update failed");
+            return false;
+        }
+        totalLen += len;
+    }
+
+    int finalLen = 0;
+    if (EVP_EncryptFinal_ex(ctx.get(),
+                            reinterpret_cast<unsigned char *>(ciphertext.data()) + totalLen,
+                            &finalLen) != 1) {
+        if (errorOut) *errorOut = QStringLiteral("AES-256-GCM encrypt final failed");
+        return false;
+    }
+    totalLen += finalLen;
+    ciphertext.resize(totalLen);
+
+    QByteArray tag(MeshCrypto::kAeadTagSize, Qt::Uninitialized);
+    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, MeshCrypto::kAeadTagSize, tag.data()) != 1) {
+        if (errorOut) *errorOut = QStringLiteral("AES-256-GCM get tag failed");
+        return false;
+    }
+
+    outCiphertextAndTag.clear();
+    outCiphertextAndTag.reserve(ciphertext.size() + tag.size());
+    outCiphertextAndTag.append(ciphertext);
+    outCiphertextAndTag.append(tag);
+    return true;
+}
+
+bool aes256GcmOpenRaw(const QByteArray &key32,
+                      const QByteArray &iv12,
+                      const QByteArray &aad,
+                      const QByteArray &ciphertextAndTag,
+                      QByteArray &outPlaintext,
+                      QString *errorOut) {
+    if (key32.size() != MeshCrypto::kAeadKeySize || iv12.size() != MeshCrypto::kAeadNonceSize) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid AES-256-GCM key or IV size");
+        return false;
+    }
+    if (ciphertextAndTag.size() < MeshCrypto::kAeadTagSize) {
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_TRUNCATED");
+        return false;
+    }
+
+    const int cipherLen = ciphertextAndTag.size() - MeshCrypto::kAeadTagSize;
+    const unsigned char *cipherPtr = reinterpret_cast<const unsigned char *>(ciphertextAndTag.constData());
+    const unsigned char *tagPtr = cipherPtr + cipherLen;
+
+    EvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free);
+    if (!ctx) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to create cipher context");
+        return false;
+    }
+
+    if (EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1
+        || EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, MeshCrypto::kAeadNonceSize, nullptr) != 1
+        || EVP_DecryptInit_ex(ctx.get(),
+                              nullptr,
+                              nullptr,
+                              reinterpret_cast<const unsigned char *>(key32.constData()),
+                              reinterpret_cast<const unsigned char *>(iv12.constData())) != 1) {
+        if (errorOut) *errorOut = QStringLiteral("AES-256-GCM decrypt init failed");
+        return false;
+    }
+
+    int len = 0;
+    if (!aad.isEmpty()) {
+        if (EVP_DecryptUpdate(ctx.get(),
+                              nullptr,
+                              &len,
+                              reinterpret_cast<const unsigned char *>(aad.constData()),
+                              aad.size()) != 1) {
+            if (errorOut) *errorOut = QStringLiteral("AES-256-GCM AAD verify failed");
+            return false;
+        }
+    }
+
+    QByteArray plaintext(cipherLen, Qt::Uninitialized);
+    int totalLen = 0;
+    if (cipherLen > 0) {
+        if (EVP_DecryptUpdate(ctx.get(),
+                              reinterpret_cast<unsigned char *>(plaintext.data()),
+                              &len,
+                              cipherPtr,
+                              cipherLen) != 1) {
+            MeshCrypto::cleanseByteArray(plaintext);
+            if (errorOut) *errorOut = QStringLiteral("AES-256-GCM decrypt update failed");
+            return false;
+        }
+        totalLen += len;
+    }
+
+    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, MeshCrypto::kAeadTagSize,
+                            const_cast<unsigned char *>(tagPtr)) != 1) {
+        MeshCrypto::cleanseByteArray(plaintext);
+        if (errorOut) *errorOut = QStringLiteral("AES-256-GCM set tag failed");
+        return false;
+    }
+
+    int finalLen = 0;
+    if (EVP_DecryptFinal_ex(ctx.get(),
+                            reinterpret_cast<unsigned char *>(plaintext.data()) + totalLen,
+                            &finalLen) != 1) {
+        MeshCrypto::cleanseByteArray(plaintext);
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_AUTH_FAILED");
+        return false;
+    }
+    totalLen += finalLen;
+    plaintext.resize(totalLen);
+    outPlaintext = std::move(plaintext);
+    return true;
+}
+
+QByteArray buildPairAad(const char *prefix,
+                        const QByteArray &joinerEphPub32,
+                        const QByteArray &inviterEphPub32) {
+    QByteArray aad(prefix);
+    aad.reserve(aad.size() + joinerEphPub32.size() + inviterEphPub32.size());
+    aad.append(joinerEphPub32);
+    aad.append(inviterEphPub32);
+    return aad;
+}
+
+} // namespace
+
+QString buildPairUri(const QByteArray &ephemeralPubKey32,
+                     const QByteArray &pairToken16,
+                     const QString &ip,
+                     quint16 port,
+                     const QString &deviceId,
+                     const QString &deviceName) {
+    if (ephemeralPubKey32.size() != kX25519KeySize
+        || pairToken16.size() != kPairTokenSize
+        || ip.trimmed().isEmpty()
+        || port == 0) {
+        return QString();
+    }
+
+    QHostAddress addr;
+    if (!addr.setAddress(ip.trimmed())) {
+        return QString();
+    }
+
+    QUrl url;
+    url.setScheme(QStringLiteral("omado-mesh"));
+    url.setHost(QStringLiteral("pair"));
+
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("v"), QString::number(kContractVersion));
+    query.addQueryItem(QStringLiteral("pk"), toBase64UrlNoPad(ephemeralPubKey32));
+    query.addQueryItem(QStringLiteral("tk"), toBase64UrlNoPad(pairToken16));
+    query.addQueryItem(QStringLiteral("ip"), QString::fromLatin1(QUrl::toPercentEncoding(addr.toString())));
+    query.addQueryItem(QStringLiteral("p"), QString::number(port));
+    if (!deviceId.trimmed().isEmpty()) {
+        query.addQueryItem(QStringLiteral("did"), deviceId.trimmed().toLower());
+    }
+    if (!deviceName.trimmed().isEmpty()) {
+        query.addQueryItem(QStringLiteral("dn"), QString::fromLatin1(QUrl::toPercentEncoding(deviceName.trimmed().left(128))));
+    }
+    url.setQuery(query);
+    return url.toString(QUrl::FullyEncoded);
+}
+
+bool parsePairUri(const QString &uri, PairUriParams &out, QString *errorOut) {
+    out = PairUriParams();
+    const QString trimmed = uri.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 2048) {
+        if (errorOut) *errorOut = QStringLiteral("Empty or oversized pair URI");
+        return false;
+    }
+
+    const QUrl url(trimmed, QUrl::StrictMode);
+    if (!url.isValid() || url.scheme() != QLatin1String("omado-mesh") || url.host() != QLatin1String("pair")) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid pair URI scheme or host");
+        return false;
+    }
+
+    const QUrlQuery query(url);
+    bool vOk = false;
+    const int version = query.queryItemValue(QStringLiteral("v")).toInt(&vOk);
+    if (!vOk || version != kContractVersion) {
+        if (errorOut) *errorOut = QStringLiteral("Unsupported mesh contract version");
+        return false;
+    }
+
+    QByteArray pkRaw;
+    if (!fromBase64UrlNoPad(query.queryItemValue(QStringLiteral("pk"), QUrl::FullyDecoded), pkRaw, kX25519KeySize)) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid ephemeral public key in pair URI");
+        return false;
+    }
+
+    QByteArray tkRaw;
+    if (!fromBase64UrlNoPad(query.queryItemValue(QStringLiteral("tk"), QUrl::FullyDecoded), tkRaw, kPairTokenSize)) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid pairing token in pair URI");
+        return false;
+    }
+
+    const QString ipRaw = query.queryItemValue(QStringLiteral("ip"), QUrl::FullyDecoded).trimmed();
+    QHostAddress addr;
+    if (ipRaw.isEmpty() || !addr.setAddress(ipRaw)) {
+        cleanseByteArray(tkRaw);
+        if (errorOut) *errorOut = QStringLiteral("Invalid or missing IP address in pair URI");
+        return false;
+    }
+
+    bool pOk = false;
+    const int parsedPort = query.queryItemValue(QStringLiteral("p")).toInt(&pOk);
+    if (!pOk || parsedPort < 1 || parsedPort > 65535) {
+        cleanseByteArray(tkRaw);
+        if (errorOut) *errorOut = QStringLiteral("Invalid or missing TCP port in pair URI");
+        return false;
+    }
+
+    QString didStr;
+    if (query.hasQueryItem(QStringLiteral("did"))) {
+        didStr = query.queryItemValue(QStringLiteral("did"), QUrl::FullyDecoded).trimmed().toLower();
+        if (!didStr.isEmpty() && !isValidUuidV4(didStr)) {
+            cleanseByteArray(tkRaw);
+            if (errorOut) *errorOut = QStringLiteral("Invalid device_id in pair URI");
+            return false;
+        }
+    }
+
+    QString dnStr;
+    if (query.hasQueryItem(QStringLiteral("dn"))) {
+        dnStr = query.queryItemValue(QStringLiteral("dn"), QUrl::FullyDecoded).trimmed().left(128);
+    }
+
+    out.contractVersion = version;
+    out.ephemeralPubKey = std::move(pkRaw);
+    out.pairToken = SecretBytes(std::move(tkRaw));
+    out.ip = addr.toString();
+    out.port = static_cast<quint16>(parsedPort);
+    out.deviceId = didStr;
+    out.deviceName = dnStr;
+    return true;
+}
+
+bool derivePairKeys(const QByteArray &dhShared32,
+                    const QByteArray &pairToken16,
+                    SecretBytes &outOfferKey32,
+                    SecretBytes &outAckKey32,
+                    QString *errorOut) {
+    outOfferKey32.cleanse();
+    outAckKey32.cleanse();
+    if (dhShared32.size() != kX25519KeySize || pairToken16.size() != kPairTokenSize) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid DH shared secret or pair token size");
+        return false;
+    }
+
+    QByteArray offerRaw;
+    QByteArray ackRaw;
+    if (!hkdfSha256(dhShared32, pairToken16, QByteArray(kInfoPairOfferKey), kAeadKeySize, offerRaw, errorOut)
+        || !hkdfSha256(dhShared32, pairToken16, QByteArray(kInfoPairAckKey), kAeadKeySize, ackRaw, errorOut)) {
+        cleanseByteArray(offerRaw);
+        cleanseByteArray(ackRaw);
+        return false;
+    }
+
+    outOfferKey32 = SecretBytes(std::move(offerRaw));
+    outAckKey32 = SecretBytes(std::move(ackRaw));
+    return true;
+}
+
+bool sealPairOffer(const QByteArray &joinerEphPub32,
+                   const QByteArray &pairToken16,
+                   const JoinUriParams &invite,
+                   QByteArray &outInviterEphPub32,
+                   SecretBytes &outAckKey32,
+                   QByteArray &outPayload,
+                   QString *errorOut) {
+    outInviterEphPub32.clear();
+    outAckKey32.cleanse();
+    outPayload.clear();
+
+    if (joinerEphPub32.size() != kX25519KeySize
+        || pairToken16.size() != kPairTokenSize
+        || invite.groupKey.size() != kGroupKeySize) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid arguments to sealPairOffer");
+        return false;
+    }
+
+    X25519KeyPair inviterEph = generateX25519KeyPair();
+    if (!inviterEph.ok) {
+        if (errorOut) *errorOut = QStringLiteral("Failed to generate ephemeral X25519 keypair");
+        return false;
+    }
+
+    SecretBytes shared;
+    if (!x25519ComputeSharedSecret(inviterEph.privateKey.data, joinerEphPub32, shared, errorOut)) {
+        inviterEph.cleanse();
+        return false;
+    }
+    inviterEph.cleanse();
+
+    SecretBytes offerKey;
+    SecretBytes ackKey;
+    if (!derivePairKeys(shared.data, pairToken16, offerKey, ackKey, errorOut)) {
+        shared.cleanse();
+        return false;
+    }
+    shared.cleanse();
+
+    QJsonObject obj;
+    obj.insert(QStringLiteral("v"), kContractVersion);
+    obj.insert(QStringLiteral("gk"), toBase64UrlNoPad(invite.groupKey.data));
+    if (!invite.ip.trimmed().isEmpty()) {
+        obj.insert(QStringLiteral("ip"), invite.ip.trimmed());
+    }
+    if (invite.port > 0) {
+        obj.insert(QStringLiteral("p"), static_cast<int>(invite.port));
+    }
+    if (!invite.deviceId.trimmed().isEmpty()) {
+        obj.insert(QStringLiteral("did"), invite.deviceId.trimmed().toLower());
+    }
+    if (!invite.deviceName.trimmed().isEmpty()) {
+        obj.insert(QStringLiteral("dn"), invite.deviceName.trimmed().left(128));
+    }
+
+    QByteArray plaintext = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    QByteArray iv;
+    if (!generateRandomBytes(kAeadNonceSize, iv)) {
+        cleanseByteArray(plaintext);
+        offerKey.cleanse();
+        ackKey.cleanse();
+        if (errorOut) *errorOut = QStringLiteral("Failed to generate IV for pair offer");
+        return false;
+    }
+
+    const QByteArray aad = buildPairAad(kAadPairOfferPrefix, joinerEphPub32, inviterEph.publicKey);
+    QByteArray ctAndTag;
+    const bool ok = aes256GcmSealRaw(offerKey.data, iv, aad, plaintext, ctAndTag, errorOut);
+    cleanseByteArray(plaintext);
+    offerKey.cleanse();
+    if (!ok) {
+        ackKey.cleanse();
+        return false;
+    }
+
+    outInviterEphPub32 = inviterEph.publicKey;
+    outAckKey32 = std::move(ackKey);
+    outPayload.reserve(kX25519KeySize + kAeadNonceSize + ctAndTag.size());
+    outPayload.append(inviterEph.publicKey);
+    outPayload.append(iv);
+    outPayload.append(ctAndTag);
+    return true;
+}
+
+bool openPairOffer(const QByteArray &joinerEphPriv32,
+                   const QByteArray &joinerEphPub32,
+                   const QByteArray &pairToken16,
+                   const QByteArray &payload,
+                   JoinUriParams &outInvite,
+                   QByteArray &outInviterEphPub32,
+                   SecretBytes &outAckKey32,
+                   QString *errorOut) {
+    outInvite = JoinUriParams();
+    outInviterEphPub32.clear();
+    outAckKey32.cleanse();
+
+    if (joinerEphPriv32.size() != kX25519KeySize
+        || joinerEphPub32.size() != kX25519KeySize
+        || pairToken16.size() != kPairTokenSize) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid local pairing keys");
+        return false;
+    }
+    if (payload.size() < kX25519KeySize + kAeadNonceSize + kAeadTagSize) {
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_OFFER_TRUNCATED");
+        return false;
+    }
+
+    const QByteArray inviterEphPub = payload.left(kX25519KeySize);
+    const QByteArray iv = payload.mid(kX25519KeySize, kAeadNonceSize);
+    const QByteArray ctAndTag = payload.mid(kX25519KeySize + kAeadNonceSize);
+
+    SecretBytes shared;
+    if (!x25519ComputeSharedSecret(joinerEphPriv32, inviterEphPub, shared, errorOut)) {
+        return false;
+    }
+
+    SecretBytes offerKey;
+    SecretBytes ackKey;
+    if (!derivePairKeys(shared.data, pairToken16, offerKey, ackKey, errorOut)) {
+        shared.cleanse();
+        return false;
+    }
+    shared.cleanse();
+
+    const QByteArray aad = buildPairAad(kAadPairOfferPrefix, joinerEphPub32, inviterEphPub);
+    QByteArray plaintext;
+    const bool decOk = aes256GcmOpenRaw(offerKey.data, iv, aad, ctAndTag, plaintext, errorOut);
+    offerKey.cleanse();
+    if (!decOk) {
+        ackKey.cleanse();
+        return false;
+    }
+
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(plaintext, &parseErr);
+    cleanseByteArray(plaintext);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+        ackKey.cleanse();
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_OFFER_JSON");
+        return false;
+    }
+
+    const QJsonObject obj = doc.object();
+    const int version = obj.value(QStringLiteral("v")).toInt(0);
+    if (version != kContractVersion) {
+        ackKey.cleanse();
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_VERSION_MISMATCH");
+        return false;
+    }
+
+    QByteArray gkRaw;
+    if (!fromBase64UrlNoPad(obj.value(QStringLiteral("gk")).toString(), gkRaw, kGroupKeySize)) {
+        ackKey.cleanse();
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_INVALID_GROUP_KEY");
+        return false;
+    }
+
+    QString ipStr = obj.value(QStringLiteral("ip")).toString().trimmed();
+    if (!ipStr.isEmpty()) {
+        QHostAddress addr;
+        if (!addr.setAddress(ipStr)) {
+            cleanseByteArray(gkRaw);
+            ackKey.cleanse();
+            if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_INVALID_IP");
+            return false;
+        }
+        ipStr = addr.toString();
+    }
+
+    quint16 portVal = 0;
+    if (obj.contains(QStringLiteral("p"))) {
+        const int pInt = obj.value(QStringLiteral("p")).toInt(-1);
+        if (pInt < 1 || pInt > 65535) {
+            cleanseByteArray(gkRaw);
+            ackKey.cleanse();
+            if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_INVALID_PORT");
+            return false;
+        }
+        portVal = static_cast<quint16>(pInt);
+    }
+
+    QString didStr = obj.value(QStringLiteral("did")).toString().trimmed().toLower();
+    if (!didStr.isEmpty() && !isValidUuidV4(didStr)) {
+        cleanseByteArray(gkRaw);
+        ackKey.cleanse();
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_INVALID_DEVICE_ID");
+        return false;
+    }
+
+    outInvite.contractVersion = version;
+    outInvite.groupKey = SecretBytes(std::move(gkRaw));
+    outInvite.ip = ipStr;
+    outInvite.port = portVal;
+    outInvite.deviceId = didStr;
+    outInvite.deviceName = obj.value(QStringLiteral("dn")).toString().trimmed().left(128);
+    outInviterEphPub32 = inviterEphPub;
+    outAckKey32 = std::move(ackKey);
+    return true;
+}
+
+bool sealPairAck(const QByteArray &ackKey32,
+                 const QByteArray &joinerEphPub32,
+                 const QByteArray &inviterEphPub32,
+                 const QString &joinerDeviceId,
+                 const QString &joinerDeviceName,
+                 QByteArray &outPayload,
+                 QString *errorOut) {
+    outPayload.clear();
+    if (ackKey32.size() != kAeadKeySize
+        || joinerEphPub32.size() != kX25519KeySize
+        || inviterEphPub32.size() != kX25519KeySize) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid arguments to sealPairAck");
+        return false;
+    }
+
+    QJsonObject obj;
+    obj.insert(QStringLiteral("v"), kContractVersion);
+    obj.insert(QStringLiteral("ok"), true);
+    if (!joinerDeviceId.trimmed().isEmpty()) {
+        obj.insert(QStringLiteral("did"), joinerDeviceId.trimmed().toLower());
+    }
+    if (!joinerDeviceName.trimmed().isEmpty()) {
+        obj.insert(QStringLiteral("dn"), joinerDeviceName.trimmed().left(128));
+    }
+
+    QByteArray plaintext = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    QByteArray iv;
+    if (!generateRandomBytes(kAeadNonceSize, iv)) {
+        cleanseByteArray(plaintext);
+        if (errorOut) *errorOut = QStringLiteral("Failed to generate IV for pair ack");
+        return false;
+    }
+
+    const QByteArray aad = buildPairAad(kAadPairAckPrefix, joinerEphPub32, inviterEphPub32);
+    QByteArray ctAndTag;
+    const bool ok = aes256GcmSealRaw(ackKey32, iv, aad, plaintext, ctAndTag, errorOut);
+    cleanseByteArray(plaintext);
+    if (!ok) return false;
+
+    outPayload.reserve(kAeadNonceSize + ctAndTag.size());
+    outPayload.append(iv);
+    outPayload.append(ctAndTag);
+    return true;
+}
+
+bool openPairAck(const QByteArray &ackKey32,
+                 const QByteArray &joinerEphPub32,
+                 const QByteArray &inviterEphPub32,
+                 const QByteArray &payload,
+                 PairAckInfo &outAck,
+                 QString *errorOut) {
+    outAck = PairAckInfo();
+    if (ackKey32.size() != kAeadKeySize
+        || joinerEphPub32.size() != kX25519KeySize
+        || inviterEphPub32.size() != kX25519KeySize) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid arguments to openPairAck");
+        return false;
+    }
+    if (payload.size() < kAeadNonceSize + kAeadTagSize) {
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_ACK_TRUNCATED");
+        return false;
+    }
+
+    const QByteArray iv = payload.left(kAeadNonceSize);
+    const QByteArray ctAndTag = payload.mid(kAeadNonceSize);
+    const QByteArray aad = buildPairAad(kAadPairAckPrefix, joinerEphPub32, inviterEphPub32);
+
+    QByteArray plaintext;
+    if (!aes256GcmOpenRaw(ackKey32, iv, aad, ctAndTag, plaintext, errorOut)) {
+        return false;
+    }
+
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(plaintext, &parseErr);
+    cleanseByteArray(plaintext);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_ACK_JSON");
+        return false;
+    }
+
+    const QJsonObject obj = doc.object();
+    const int version = obj.value(QStringLiteral("v")).toInt(0);
+    if (version != kContractVersion || !obj.value(QStringLiteral("ok")).toBool(false)) {
+        if (errorOut) *errorOut = QStringLiteral("ERR_PAIR_ACK_REJECTED");
+        return false;
+    }
+
+    outAck.contractVersion = version;
+    outAck.ok = true;
+    outAck.deviceId = obj.value(QStringLiteral("did")).toString().trimmed().toLower();
+    outAck.deviceName = obj.value(QStringLiteral("dn")).toString().trimmed().left(128);
     return true;
 }
 

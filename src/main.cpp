@@ -254,6 +254,10 @@ int main(int argc, char *argv[])
         QObject::connect(&daemonService, &DaemonService::SyncRequested, &syncEngine, &SyncEngine::syncNow);
         QObject::connect(&daemonService, &DaemonService::SyncScheduled, &syncEngine, &SyncEngine::scheduleSync);
         QObject::connect(&daemonService, &DaemonService::ReloadMeshRequested, &syncEngine, &SyncEngine::reloadCredentialsFromStore);
+        QObject::connect(&daemonService, &DaemonService::SyncWithPeerRequested, &syncEngine,
+                         [&syncEngine](const QString &ip, quint16 port, const QString &expectedPeerId) {
+            syncEngine.syncWithPeer(ip, port, expectedPeerId);
+        });
         QObject::connect(&syncEngine, &SyncEngine::syncStarted, &daemonService, &DaemonService::SyncStarted);
         QObject::connect(&syncEngine, &SyncEngine::syncFinished, &daemonService, [&daemonService](bool success, const QString &message) {
             emit daemonService.SyncFinished(success, message);
@@ -414,18 +418,23 @@ int main(int argc, char *argv[])
     engine.addImportPath(":/qt/qml");
 
     auto *qrProvider = new QrImageProvider(themeReader);
-    qrProvider->setColors(themeReader->foreground(), themeReader->surface());
-    engine.addImageProvider(QStringLiteral("meshqr"), qrProvider);
-    QObject::connect(themeReader, &ThemeReader::themeChanged, &engine, [themeReader, qrProvider]() {
-        qrProvider->setColors(themeReader->foreground(), themeReader->surface());
-    });
-    QObject::connect(syncEngine, &SyncEngine::meshStateChanged, &engine, [syncEngine, qrProvider]() {
-        if (syncEngine->isLinked()) {
-            qrProvider->setPayload(syncEngine->generateJoinUri());
+    auto applyQrThemeColors = [themeReader, qrProvider]() {
+        const QColor fg = themeReader->foreground();
+        const QColor bg = themeReader->background();
+        // Los lectores QR requieren módulos oscuros sobre fondo claro para escanear de forma confiable
+        if (fg.lightness() > bg.lightness()) {
+            qrProvider->setColors(bg, fg);
         } else {
-            qrProvider->clearPayload();
+            qrProvider->setColors(fg, themeReader->surface());
         }
+    };
+    applyQrThemeColors();
+    engine.addImageProvider(QStringLiteral("meshqr"), qrProvider);
+    syncEngine->setQrImageProvider(qrProvider);
+    QObject::connect(&engine, &QObject::destroyed, syncEngine, [syncEngine]() {
+        syncEngine->setQrImageProvider(nullptr);
     });
+    QObject::connect(themeReader, &ThemeReader::themeChanged, &engine, applyQrThemeColors);
 
     // Instalar traductor multilenguaje con observación en vivo de Omarchy
     Translator *translator = new Translator(&engine, &app);

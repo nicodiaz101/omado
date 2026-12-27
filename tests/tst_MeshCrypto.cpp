@@ -237,6 +237,106 @@ private slots:
 
         provider.clearPayload();
         QVERIFY(provider.requestImage(QStringLiteral("join"), &sz, QSize(280, 280)).isNull());
+
+        // Multi-key ("join" + "pair") isolation
+        provider.setPayloadForKey(QStringLiteral("join"), uri);
+        provider.setPayloadForKey(QStringLiteral("pair"), QStringLiteral("omado-mesh://pair?v=1&test=1"));
+        QVERIFY(!provider.requestImage(QStringLiteral("join?v=1"), &sz, QSize(200, 200)).isNull());
+        QVERIFY(!provider.requestImage(QStringLiteral("pair?v=1"), &sz, QSize(200, 200)).isNull());
+        provider.clearPayloadForKey(QStringLiteral("pair"));
+        QVERIFY(provider.requestImage(QStringLiteral("pair?v=2"), &sz, QSize(200, 200)).isNull());
+        QVERIFY(!provider.requestImage(QStringLiteral("join?v=1"), &sz, QSize(200, 200)).isNull());
+    }
+
+    void testReversePairingCryptoAndUri() {
+        const auto joinerEph = MeshCrypto::generateX25519KeyPair();
+        QVERIFY(joinerEph.ok);
+        QByteArray pairToken;
+        QVERIFY(MeshCrypto::generateRandomBytes(MeshCrypto::kPairTokenSize, pairToken));
+
+        const QString joinerDid = QStringLiteral("11111111-2222-4333-8444-555555555555");
+        const QString pairUri = MeshCrypto::buildPairUri(
+            joinerEph.publicKey, pairToken, QStringLiteral("192.168.1.42"), 47831, joinerDid, QStringLiteral("MacBook Pro"));
+        QVERIFY(pairUri.startsWith(QStringLiteral("omado-mesh://pair?")));
+
+        MeshCrypto::PairUriParams parsedPair;
+        QString err;
+        QVERIFY2(MeshCrypto::parsePairUri(pairUri, parsedPair, &err), qPrintable(err));
+        QCOMPARE(parsedPair.contractVersion, 1);
+        QCOMPARE(parsedPair.ephemeralPubKey, joinerEph.publicKey);
+        QCOMPARE(parsedPair.pairToken.data, pairToken);
+        QCOMPARE(parsedPair.ip, QStringLiteral("192.168.1.42"));
+        QCOMPARE(parsedPair.port, static_cast<quint16>(47831));
+        QCOMPARE(parsedPair.deviceId, joinerDid);
+        QCOMPARE(parsedPair.deviceName, QStringLiteral("MacBook Pro"));
+
+        // Reject malformed pair URIs
+        MeshCrypto::PairUriParams badPair;
+        QVERIFY(!MeshCrypto::parsePairUri(QStringLiteral("omado-mesh://join?v=1&pk=aaa"), badPair));
+        QVERIFY(!MeshCrypto::parsePairUri(QStringLiteral("omado-mesh://pair?v=1&pk=short&tk=short&ip=127.0.0.1&p=47831"), badPair));
+        QVERIFY(!MeshCrypto::parsePairUri(QStringLiteral("omado-mesh://pair?v=1&pk=")
+            + MeshCrypto::toBase64UrlNoPad(joinerEph.publicKey)
+            + QStringLiteral("&tk=") + MeshCrypto::toBase64UrlNoPad(pairToken)
+            + QStringLiteral("&ip=not-an-ip&p=47831"), badPair));
+
+        // Inviter seals PAIR_OFFER
+        MeshCrypto::JoinUriParams invite;
+        invite.groupKey = MeshCrypto::generateGroupMasterKey();
+        invite.ip = QStringLiteral("192.168.1.99");
+        invite.port = 47831;
+        invite.deviceId = QStringLiteral("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+        invite.deviceName = QStringLiteral("Pixel 9");
+
+        QByteArray inviterEphPub;
+        MeshCrypto::SecretBytes inviterAckKey;
+        QByteArray offerPayload;
+        QVERIFY2(MeshCrypto::sealPairOffer(parsedPair.ephemeralPubKey, parsedPair.pairToken.data, invite,
+                                           inviterEphPub, inviterAckKey, offerPayload, &err),
+                 qPrintable(err));
+
+        // Joiner opens PAIR_OFFER
+        MeshCrypto::JoinUriParams openedInvite;
+        QByteArray openedInviterPub;
+        MeshCrypto::SecretBytes joinerAckKey;
+        QVERIFY2(MeshCrypto::openPairOffer(joinerEph.privateKey.data, joinerEph.publicKey, pairToken,
+                                           offerPayload, openedInvite, openedInviterPub, joinerAckKey, &err),
+                 qPrintable(err));
+        QCOMPARE(openedInvite.groupKey.data, invite.groupKey.data);
+        QCOMPARE(openedInvite.ip, invite.ip);
+        QCOMPARE(openedInvite.port, invite.port);
+        QCOMPARE(openedInvite.deviceId, invite.deviceId);
+        QCOMPARE(openedInvite.deviceName, invite.deviceName);
+        QCOMPARE(openedInviterPub, inviterEphPub);
+        QCOMPARE(joinerAckKey.data, inviterAckKey.data);
+
+        // Wrong token (MITM) MUST fail authentication
+        QByteArray wrongToken;
+        QVERIFY(MeshCrypto::generateRandomBytes(MeshCrypto::kPairTokenSize, wrongToken));
+        MeshCrypto::JoinUriParams failedInvite;
+        QByteArray failedPub;
+        MeshCrypto::SecretBytes failedAckKey;
+        QVERIFY(!MeshCrypto::openPairOffer(joinerEph.privateKey.data, joinerEph.publicKey, wrongToken,
+                                           offerPayload, failedInvite, failedPub, failedAckKey, &err));
+        QCOMPARE(err, QStringLiteral("ERR_PAIR_AUTH_FAILED"));
+
+        // Tampered ciphertext MUST fail authentication
+        QByteArray tampered = offerPayload;
+        tampered[tampered.size() - 1] = static_cast<char>(tampered.at(tampered.size() - 1) ^ 0xFF);
+        QVERIFY(!MeshCrypto::openPairOffer(joinerEph.privateKey.data, joinerEph.publicKey, pairToken,
+                                           tampered, failedInvite, failedPub, failedAckKey, &err));
+
+        // Joiner seals PAIR_ACK & Inviter verifies it
+        QByteArray ackPayload;
+        QVERIFY2(MeshCrypto::sealPairAck(joinerAckKey.data, joinerEph.publicKey, openedInviterPub,
+                                         joinerDid, QStringLiteral("MacBook Pro"), ackPayload, &err),
+                 qPrintable(err));
+        MeshCrypto::PairAckInfo ackInfo;
+        QVERIFY2(MeshCrypto::openPairAck(inviterAckKey.data, parsedPair.ephemeralPubKey, inviterEphPub,
+                                         ackPayload, ackInfo, &err),
+                 qPrintable(err));
+        QVERIFY(ackInfo.ok);
+        QCOMPARE(ackInfo.deviceId, joinerDid);
+        QCOMPARE(ackInfo.deviceName, QStringLiteral("MacBook Pro"));
     }
 };
 

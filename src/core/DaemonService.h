@@ -46,6 +46,7 @@ public slots:
     Q_SCRIPTABLE QString GetAppStatus();
     Q_SCRIPTABLE bool UpdateSetting(const QString &key, const QString &value);
     Q_SCRIPTABLE void ReloadMeshState();
+    Q_SCRIPTABLE void SyncWithPeer(const QString &ip, int port, const QString &expectedPeerId);
     Q_SCRIPTABLE QString GetUpdateStatus();
     Q_SCRIPTABLE void CheckForUpdates();
 
@@ -60,6 +61,7 @@ signals:
     void SyncRequested();
     void SyncScheduled(int delayMs);
     void ReloadMeshRequested();
+    void SyncWithPeerRequested(const QString &ip, quint16 port, const QString &expectedPeerId);
 
 private:
     LocalRepository *m_repository;

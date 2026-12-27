@@ -15,6 +15,7 @@
 #include "core/Database.h"
 #include "core/HybridLogicalClock.h"
 #include "core/MeshCrypto.h"
+#include "core/QrImageProvider.h"
 #include "core/SyncEngine.h"
 #include "models/LocalRepository.h"
 
@@ -379,6 +380,122 @@ private slots:
 
         joiner.sync->syncWithPeer(QStringLiteral("127.0.0.1"), creator.sync->listenPort(), creator.deviceId);
         QTRY_VERIFY_WITH_TIMEOUT(joiner.repo->fetchTaskById(created.id).result().id.isEmpty(), 4000);
+    }
+
+    void testReversePairingEndToEndAndRejection() {
+        const auto gk = MeshCrypto::generateGroupMasterKey();
+        TestNode phone, laptop;
+        QVERIFY(phone.init(m_tmpDir.filePath(QStringLiteral("rp_phone.db")), gk.data));
+        QVERIFY(laptop.init(m_tmpDir.filePath(QStringLiteral("rp_laptop.db")), QByteArray()));
+
+        Task t;
+        t.listId = QString::fromLatin1(TaskList::kInboxListId);
+        t.title = QStringLiteral("Tarea desde Android por Reverse QR");
+        const Task created = phone.repo->createTask(t).result();
+
+        QVERIFY(!laptop.sync->isLinked());
+        QrImageProvider qrProvider;
+        laptop.sync->setQrImageProvider(&qrProvider);
+        bool pairQrReadyDuringSignal = false;
+        bool joinQrReadyDuringSignal = false;
+        const auto c1 = QObject::connect(laptop.sync.get(), &SyncEngine::pairingStateChanged, [&]() {
+            if (laptop.sync->isPairingActive()) {
+                QSize sz;
+                const QImage img = qrProvider.requestImage(
+                    QStringLiteral("pair?v=%1").arg(laptop.sync->pairQrVersion()), &sz, QSize(196, 196));
+                pairQrReadyDuringSignal = !img.isNull() && sz.width() > 0;
+            }
+        });
+        const auto c2 = QObject::connect(laptop.sync.get(), &SyncEngine::meshStateChanged, [&]() {
+            if (laptop.sync->isLinked()) {
+                QSize sz;
+                const QImage img = qrProvider.requestImage(
+                    QStringLiteral("join?v=%1").arg(laptop.sync->qrVersion()), &sz, QSize(196, 196));
+                joinQrReadyDuringSignal = !img.isNull() && sz.width() > 0;
+            }
+        });
+        QVERIFY(laptop.sync->startReversePairing(QStringLiteral("Linux Laptop"), QStringLiteral("127.0.0.1"), 0));
+        QVERIFY(pairQrReadyDuringSignal);
+        QVERIFY(laptop.sync->isPairingActive());
+        QVERIFY(laptop.sync->pairingPort() > 0);
+        QVERIFY(laptop.sync->pairingSecondsLeft() > 0);
+
+        MeshCrypto::PairUriParams parsedPair;
+        QString err;
+        QVERIFY2(MeshCrypto::parsePairUri(laptop.sync->pairingUri(), parsedPair, &err), qPrintable(err));
+        QCOMPARE(parsedPair.ip, QStringLiteral("127.0.0.1"));
+        QCOMPARE(parsedPair.port, laptop.sync->pairingPort());
+
+        // 1. Intento MITM con token incorrecto debe ser rechazado sin enlazar el laptop
+        {
+            QByteArray wrongToken;
+            QVERIFY(MeshCrypto::generateRandomBytes(MeshCrypto::kPairTokenSize, wrongToken));
+            MeshCrypto::JoinUriParams badInvite;
+            badInvite.groupKey = MeshCrypto::generateGroupMasterKey();
+            QByteArray invPub;
+            MeshCrypto::SecretBytes ackKey;
+            QByteArray badOffer;
+            QVERIFY(MeshCrypto::sealPairOffer(parsedPair.ephemeralPubKey, wrongToken, badInvite, invPub, ackKey, badOffer));
+
+            QTcpSocket badSock;
+            badSock.connectToHost(parsedPair.ip, parsedPair.port);
+            QTRY_COMPARE_WITH_TIMEOUT(badSock.state(), QAbstractSocket::ConnectedState, 2000);
+            sendRawFrame(badSock, MeshCrypto::kFrameTypePairOffer, badOffer);
+            QTRY_COMPARE_WITH_TIMEOUT(badSock.state(), QAbstractSocket::UnconnectedState, 2000);
+            QVERIFY(!laptop.sync->isLinked());
+            QVERIFY(laptop.sync->isPairingActive());
+        }
+
+        // 2. Teléfono legítimo envía PAIR_OFFER cifrado -> recibe PAIR_ACK -> laptop se enlaza y sincroniza
+        QSignalSpy pairDoneSpy(laptop.sync.get(), &SyncEngine::reversePairingCompleted);
+        MeshCrypto::JoinUriParams realInvite;
+        realInvite.groupKey = MeshCrypto::SecretBytes(gk.data);
+        realInvite.ip = QStringLiteral("127.0.0.1");
+        realInvite.port = phone.sync->listenPort();
+        realInvite.deviceId = phone.deviceId;
+        realInvite.deviceName = QStringLiteral("Android Phone");
+
+        QByteArray inviterPub;
+        MeshCrypto::SecretBytes inviterAckKey;
+        QByteArray offerPayload;
+        QVERIFY2(MeshCrypto::sealPairOffer(parsedPair.ephemeralPubKey, parsedPair.pairToken.data, realInvite,
+                                           inviterPub, inviterAckKey, offerPayload, &err),
+                 qPrintable(err));
+
+        QTcpSocket phoneSock;
+        phoneSock.connectToHost(parsedPair.ip, parsedPair.port);
+        QTRY_COMPARE_WITH_TIMEOUT(phoneSock.state(), QAbstractSocket::ConnectedState, 2000);
+        sendRawFrame(phoneSock, MeshCrypto::kFrameTypePairOffer, offerPayload);
+
+        // Leer PAIR_ACK del laptop
+        QByteArray ackRaw;
+        QTRY_VERIFY_WITH_TIMEOUT([&]() {
+            if (phoneSock.bytesAvailable() > 0) ackRaw.append(phoneSock.readAll());
+            if (ackRaw.size() < 5) return false;
+            const quint32 len = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(ackRaw.constData()));
+            return ackRaw.size() >= static_cast<int>(4 + len);
+        }(), 3000);
+        const quint32 ackLen = qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(ackRaw.constData()));
+        QCOMPARE(static_cast<quint8>(ackRaw.at(4)), MeshCrypto::kFrameTypePairAck);
+        const QByteArray ackPayload = ackRaw.mid(5, static_cast<int>(ackLen) - 1);
+
+        MeshCrypto::PairAckInfo ackInfo;
+        QVERIFY2(MeshCrypto::openPairAck(inviterAckKey.data, parsedPair.ephemeralPubKey, inviterPub, ackPayload, ackInfo, &err),
+                 qPrintable(err));
+        QVERIFY(ackInfo.ok);
+        QCOMPARE(ackInfo.deviceName, QStringLiteral("Linux Laptop"));
+
+        // El listener temporal se cierra automáticamente y el laptop queda enlazado y sincronizado
+        QTRY_COMPARE_WITH_TIMEOUT(pairDoneSpy.count(), 1, 3000);
+        QVERIFY(joinQrReadyDuringSignal);
+        QVERIFY(!laptop.sync->isPairingActive());
+        QVERIFY(laptop.sync->isLinked());
+        QCOMPARE(laptop.sync->meshGroupId(), phone.sync->meshGroupId());
+        QTRY_VERIFY_WITH_TIMEOUT(!laptop.repo->fetchTaskById(created.id).result().id.isEmpty(), 4000);
+        QCOMPARE(laptop.repo->fetchTaskById(created.id).result().title, created.title);
+        QObject::disconnect(c1);
+        QObject::disconnect(c2);
+        laptop.sync->setQrImageProvider(nullptr);
     }
 };
 

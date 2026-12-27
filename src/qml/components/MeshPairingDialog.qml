@@ -18,13 +18,29 @@ Dialog {
 
     property bool confirmLeave: false
     property bool copiedUri: false
+    property bool showManualUri: false
     property string localError: ""
 
     onOpened: {
         dialog.confirmLeave = false
+        dialog.showManualUri = false
         dialog.localError = ""
         deviceNameInput.text = SyncEngine.deviceName !== "" ? SyncEngine.deviceName : Settings.deviceName
         SyncEngine.refreshMeshStatus()
+    }
+
+    onClosed: {
+        if (SyncEngine.isPairingActive) {
+            SyncEngine.stopReversePairing()
+        }
+    }
+
+    Connections {
+        target: SyncEngine
+        function onReversePairingCompleted(inviterDeviceName) {
+            dialog.localError = ""
+            dialog.showManualUri = false
+        }
     }
 
     Timer {
@@ -222,9 +238,11 @@ Dialog {
                         font.bold: true
                     }
 
+                    // Primary: Reverse QR Pairing (PC displays temporary QR -> Phone scans & invites PC)
                     Text {
+                        visible: !SyncEngine.isPairingActive
                         Layout.fillWidth: true
-                        text: qsTr("Paste an omado-mesh://join?... URI, or scan a QR code on screen with 'omarchy capture qr' and paste it here.")
+                        text: qsTr("Generate a temporary QR code on this PC and scan it from a paired device (e.g. your phone) on the same LAN.")
                         color: Theme.subtext
                         font.family: "iA Writer Mono"
                         font.pixelSize: 10
@@ -232,108 +250,297 @@ Dialog {
                         lineHeight: 1.3
                     }
 
-                    RowLayout {
+                    Rectangle {
+                        visible: !SyncEngine.isPairingActive
                         Layout.fillWidth: true
-                        spacing: 6
+                        Layout.preferredHeight: 36
+                        radius: 6
+                        color: showPairQrArea.containsMouse
+                               ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
+                               : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
+                        border.color: Theme.accent
+                        border.width: 1
 
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 34
-                            radius: 6
-                            color: Theme.background
-                            border.color: joinUriInput.activeFocus ? Theme.accent : Theme.border
-                            border.width: 1
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 6
 
-                            TextInput {
-                                id: joinUriInput
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                verticalAlignment: TextInput.AlignVCenter
-                                color: Theme.foreground
+                            AppIcon {
+                                name: "qr-code"
+                                size: 14
+                                color: Theme.accent
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            Text {
+                                text: qsTr("Show QR to Join Mesh")
+                                color: Theme.accent
                                 font.family: "iA Writer Mono"
-                                font.pixelSize: 11
-                                selectByMouse: true
-                                clip: true
-
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: "omado-mesh://join?v=1&..."
-                                    color: Theme.subtext
-                                    opacity: 0.45
-                                    font.family: "iA Writer Mono"
-                                    font.pixelSize: 11
-                                    visible: joinUriInput.text.length === 0
-                                }
+                                font.pixelSize: 12
+                                font.bold: true
+                                anchors.verticalCenter: parent.verticalCenter
                             }
                         }
 
-                        Rectangle {
-                            Layout.preferredHeight: 34
-                            Layout.preferredWidth: pasteTxt.implicitWidth + 16
-                            radius: 6
-                            color: pasteArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"
-                            border.color: Theme.border
-                            border.width: 1
+                        MouseArea {
+                            id: showPairQrArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                dialog.localError = ""
+                                var name = deviceNameInput.text.trim()
+                                if (name !== "") Settings.setSetting("device_name", name)
+                                SyncEngine.startReversePairing(name)
+                            }
+                        }
+                    }
+
+                    // Active Reverse Pairing QR Card
+                    Rectangle {
+                        visible: SyncEngine.isPairingActive
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: pairQrCol.implicitHeight + 24
+                        radius: 8
+                        color: Theme.background
+                        border.color: Theme.accent
+                        border.width: 1
+
+                        ColumnLayout {
+                            id: pairQrCol
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 8
 
                             Text {
-                                id: pasteTxt
-                                anchors.centerIn: parent
-                                text: qsTr("Paste")
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: qsTr("Scan this QR from a paired device")
                                 color: Theme.foreground
                                 font.family: "iA Writer Mono"
-                                font.pixelSize: 11
+                                font.pixelSize: 12
+                                font.bold: true
                             }
 
-                            MouseArea {
-                                id: pasteArea
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    var clip = SyncEngine.readClipboardText().trim()
-                                    if (clip !== "") {
-                                        joinUriInput.text = clip
-                                        dialog.localError = ""
+                            Image {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredWidth: 196
+                                Layout.preferredHeight: 196
+                                source: SyncEngine.isPairingActive ? ("image://meshqr/pair?v=" + SyncEngine.pairQrVersion) : ""
+                                cache: false
+                                fillMode: Image.PreserveAspectFit
+                                smooth: false
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: qsTr("Waiting for encrypted LAN invite... (%1s)").arg(SyncEngine.pairingSecondsLeft)
+                                textFormat: Text.PlainText
+                                color: Theme.accent
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 10
+                            }
+
+                            RowLayout {
+                                Layout.alignment: Qt.AlignHCenter
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.preferredHeight: 28
+                                    Layout.preferredWidth: regenTxt.implicitWidth + 18
+                                    radius: 6
+                                    color: regenArea.containsMouse
+                                           ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
+                                           : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
+                                    border.color: Theme.accent
+                                    border.width: 1
+
+                                    Text {
+                                        id: regenTxt
+                                        anchors.centerIn: parent
+                                        text: qsTr("Regenerate")
+                                        color: Theme.accent
+                                        font.family: "iA Writer Mono"
+                                        font.pixelSize: 11
+                                    }
+
+                                    MouseArea {
+                                        id: regenArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            dialog.localError = ""
+                                            var name = deviceNameInput.text.trim()
+                                            if (name !== "") Settings.setSetting("device_name", name)
+                                            SyncEngine.startReversePairing(name)
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.preferredHeight: 28
+                                    Layout.preferredWidth: cancelPairTxt.implicitWidth + 18
+                                    radius: 6
+                                    color: cancelPairArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"
+                                    border.color: Theme.border
+                                    border.width: 1
+
+                                    Text {
+                                        id: cancelPairTxt
+                                        anchors.centerIn: parent
+                                        text: qsTr("Cancel")
+                                        color: Theme.foreground
+                                        font.family: "iA Writer Mono"
+                                        font.pixelSize: 11
+                                    }
+
+                                    MouseArea {
+                                        id: cancelPairArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: SyncEngine.stopReversePairing()
                                     }
                                 }
                             }
                         }
                     }
 
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 34
-                        radius: 6
-                        color: joinArea.containsMouse
-                               ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
-                               : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
-                        border.color: Theme.accent
-                        border.width: 1
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("Join Mesh")
-                            color: Theme.accent
-                            font.family: "iA Writer Mono"
-                            font.pixelSize: 12
-                            font.bold: true
-                        }
+                    // Secondary fallback: manual URI paste (e.g. PC-to-PC)
+                    Text {
+                        text: (dialog.showManualUri ? "▾ " : "▸ ") + qsTr("Or paste pairing URI manually")
+                        color: Theme.subtext
+                        font.family: "iA Writer Mono"
+                        font.pixelSize: 10
 
                         MouseArea {
-                            id: joinArea
                             anchors.fill: parent
-                            hoverEnabled: true
+                            anchors.margins: -3
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                var uri = joinUriInput.text.trim()
-                                if (uri === "") {
-                                    dialog.localError = qsTr("Paste a valid omado-mesh:// URI first.")
-                                    return
+                            onClicked: dialog.showManualUri = !dialog.showManualUri
+                        }
+                    }
+
+                    ColumnLayout {
+                        visible: dialog.showManualUri
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("Paste an omado-mesh://join?... URI, or scan a QR code on screen with 'omarchy capture qr' and paste it here.")
+                            color: Theme.subtext
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 10
+                            wrapMode: Text.WordWrap
+                            lineHeight: 1.3
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 34
+                                radius: 6
+                                color: Theme.background
+                                border.color: joinUriInput.activeFocus ? Theme.accent : Theme.border
+                                border.width: 1
+
+                                TextInput {
+                                    id: joinUriInput
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    color: Theme.foreground
+                                    font.family: "iA Writer Mono"
+                                    font.pixelSize: 11
+                                    selectByMouse: true
+                                    clip: true
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "omado-mesh://join?v=1&..."
+                                        color: Theme.subtext
+                                        opacity: 0.45
+                                        font.family: "iA Writer Mono"
+                                        font.pixelSize: 11
+                                        visible: joinUriInput.text.length === 0
+                                    }
                                 }
-                                dialog.localError = ""
-                                if (SyncEngine.joinMesh(uri)) {
-                                    joinUriInput.text = ""
+                            }
+
+                            Rectangle {
+                                Layout.preferredHeight: 34
+                                Layout.preferredWidth: pasteTxt.implicitWidth + 16
+                                radius: 6
+                                color: pasteArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"
+                                border.color: Theme.border
+                                border.width: 1
+
+                                Text {
+                                    id: pasteTxt
+                                    anchors.centerIn: parent
+                                    text: qsTr("Paste")
+                                    color: Theme.foreground
+                                    font.family: "iA Writer Mono"
+                                    font.pixelSize: 11
+                                }
+
+                                MouseArea {
+                                    id: pasteArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        var clip = SyncEngine.readClipboardText().trim()
+                                        if (clip !== "") {
+                                            joinUriInput.text = clip
+                                            dialog.localError = ""
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            radius: 6
+                            color: joinArea.containsMouse
+                                   ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
+                                   : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.12)
+                            border.color: Theme.accent
+                            border.width: 1
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: qsTr("Join Mesh")
+                                color: Theme.accent
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 12
+                                font.bold: true
+                            }
+
+                            MouseArea {
+                                id: joinArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    var uri = joinUriInput.text.trim()
+                                    if (uri === "") {
+                                        dialog.localError = qsTr("Paste a valid omado-mesh:// URI first.")
+                                        return
+                                    }
+                                    dialog.localError = ""
+                                    if (SyncEngine.joinMesh(uri)) {
+                                        joinUriInput.text = ""
+                                    }
                                 }
                             }
                         }

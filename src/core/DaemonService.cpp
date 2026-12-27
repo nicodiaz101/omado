@@ -11,6 +11,7 @@
 #include "TaskInputParser.h"
 #include <QDate>
 #include <QDateTime>
+#include <QHostAddress>
 #include <QTime>
 #include <QTimeZone>
 #include <QRegularExpression>
@@ -529,6 +530,15 @@ bool DaemonService::UpdateSetting(const QString &key, const QString &value) {
 
 void DaemonService::ReloadMeshState() {
     emit ReloadMeshRequested();
+}
+
+void DaemonService::SyncWithPeer(const QString &ip, int port, const QString &expectedPeerId) {
+    QHostAddress addr;
+    const QString cleanIp = ip.trimmed();
+    if (cleanIp.isEmpty() || !addr.setAddress(cleanIp) || port < 1 || port > 65535) {
+        return;
+    }
+    emit SyncWithPeerRequested(addr.toString(), static_cast<quint16>(port), expectedPeerId.trimmed().toLower());
 }
 
 QString DaemonService::GetUpdateStatus() {

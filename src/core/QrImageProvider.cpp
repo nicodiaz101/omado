@@ -24,10 +24,29 @@ QrImageProvider::QrImageProvider(ThemeReader *theme)
     : QQuickImageProvider(QQuickImageProvider::Image)
     , m_theme(theme) {}
 
-void QrImageProvider::setPayload(const QString &payload) {
+QrImageProvider::~QrImageProvider() {
     QMutexLocker locker(&m_mutex);
-    MeshCrypto::cleanseString(m_payload);
-    m_payload = payload;
+    for (auto it = m_payloads.begin(); it != m_payloads.end(); ++it) {
+        MeshCrypto::cleanseString(it.value());
+    }
+    m_payloads.clear();
+}
+
+void QrImageProvider::setPayload(const QString &payload) {
+    setPayloadForKey(QStringLiteral("join"), payload);
+}
+
+void QrImageProvider::setPayloadForKey(const QString &key, const QString &payload) {
+    QMutexLocker locker(&m_mutex);
+    const QString normalized = key.trimmed().isEmpty() ? QStringLiteral("join") : key.trimmed();
+    if (m_payloads.contains(normalized)) {
+        MeshCrypto::cleanseString(m_payloads[normalized]);
+    }
+    if (payload.isEmpty()) {
+        m_payloads.remove(normalized);
+    } else {
+        m_payloads.insert(normalized, payload);
+    }
 }
 
 void QrImageProvider::setColors(const QColor &foreground, const QColor &background) {
@@ -38,19 +57,29 @@ void QrImageProvider::setColors(const QColor &foreground, const QColor &backgrou
 }
 
 void QrImageProvider::clearPayload() {
+    clearPayloadForKey(QStringLiteral("join"));
+}
+
+void QrImageProvider::clearPayloadForKey(const QString &key) {
     QMutexLocker locker(&m_mutex);
-    MeshCrypto::cleanseString(m_payload);
+    const QString normalized = key.trimmed().isEmpty() ? QStringLiteral("join") : key.trimmed();
+    if (m_payloads.contains(normalized)) {
+        MeshCrypto::cleanseString(m_payloads[normalized]);
+        m_payloads.remove(normalized);
+    }
 }
 
 QImage QrImageProvider::requestImage(const QString &id, QSize *size, const QSize &requestedSize) {
-    Q_UNUSED(id);
+    const int qIdx = id.indexOf(QLatin1Char('?'));
+    const QString rawKey = (qIdx >= 0 ? id.left(qIdx) : id).trimmed();
+    const QString key = rawKey.isEmpty() ? QStringLiteral("join") : rawKey;
 
     QString payload;
     QColor fg(QStringLiteral("#111111"));
     QColor bg(QStringLiteral("#ffffff"));
     {
         QMutexLocker locker(&m_mutex);
-        payload = m_payload;
+        payload = m_payloads.value(key);
         if (m_hasCustomColors && m_customFg.isValid() && m_customBg.isValid()) {
             fg = m_customFg;
             bg = m_customBg;
