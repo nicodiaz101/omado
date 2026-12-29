@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import OmaDo.Theme 1.0
+import OmaDo.Models 1.0
 import OmaDo.Sync 1.0
 import OmaDo.Settings 1.0
 import "."
@@ -20,11 +21,15 @@ Dialog {
     property bool copiedUri: false
     property bool showManualUri: false
     property string localError: ""
+    property bool copiedFirewallCmd: false
+    readonly property color warningColor: "#E5A50A"
+    readonly property color successColor: "#4CAF50"
 
     onOpened: {
         dialog.confirmLeave = false
         dialog.showManualUri = false
         dialog.localError = ""
+        dialog.copiedFirewallCmd = false
         deviceNameInput.text = SyncEngine.deviceName !== "" ? SyncEngine.deviceName : Settings.deviceName
         SyncEngine.refreshMeshStatus()
     }
@@ -47,6 +52,12 @@ Dialog {
         id: resetCopyTimer
         interval: 1400
         onTriggered: dialog.copiedUri = false
+    }
+
+    Timer {
+        id: resetFirewallCopyTimer
+        interval: 1600
+        onTriggered: dialog.copiedFirewallCmd = false
     }
 
     Overlay.modal: Rectangle {
@@ -139,6 +150,156 @@ Dialog {
                     font.family: "iA Writer Mono"
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
+                }
+            }
+
+            // Live UFW firewall warning banner
+            Rectangle {
+                visible: SyncEngine.firewallBlocking
+                Layout.fillWidth: true
+                Layout.preferredHeight: fwBannerCol.implicitHeight + 20
+                radius: 6
+                color: Qt.rgba(dialog.warningColor.r, dialog.warningColor.g, dialog.warningColor.b, 0.12)
+                border.color: dialog.warningColor
+                border.width: 1
+
+                ColumnLayout {
+                    id: fwBannerCol
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        AppIcon {
+                            name: "alert-triangle"
+                            size: 15
+                            color: dialog.warningColor
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("Firewall (UFW) is blocking port %1/tcp").arg(SyncEngine.firewallPort)
+                            textFormat: Text.PlainText
+                            color: dialog.warningColor
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 11
+                            font.bold: true
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Other devices on your LAN won't be able to pair or sync until you allow this port. Run this command in a terminal:")
+                        color: Theme.subtext
+                        font.family: "iA Writer Mono"
+                        font.pixelSize: 10
+                        wrapMode: Text.WordWrap
+                        lineHeight: 1.3
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: fwCmdTxt.implicitHeight + 12
+                        radius: 4
+                        color: Theme.background
+                        border.color: Theme.border
+                        border.width: 1
+
+                        Text {
+                            id: fwCmdTxt
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            text: SyncEngine.firewallFixCommand
+                            textFormat: Text.PlainText
+                            color: Theme.foreground
+                            font.family: "iA Writer Mono"
+                            font.pixelSize: 9
+                            wrapMode: Text.WrapAnywhere
+                        }
+                    }
+
+                    RowLayout {
+                        spacing: 8
+
+                        Rectangle {
+                            Layout.preferredHeight: 28
+                            Layout.preferredWidth: copyFwRow.implicitWidth + 16
+                            radius: 6
+                            color: {
+                                var c = dialog.copiedFirewallCmd ? dialog.successColor : dialog.warningColor
+                                return copyFwArea.containsMouse
+                                       ? Qt.rgba(c.r, c.g, c.b, 0.24)
+                                       : Qt.rgba(c.r, c.g, c.b, 0.14)
+                            }
+                            border.color: dialog.copiedFirewallCmd ? dialog.successColor : dialog.warningColor
+                            border.width: 1
+
+                            Row {
+                                id: copyFwRow
+                                anchors.centerIn: parent
+                                spacing: 5
+
+                                AppIcon {
+                                    name: "copy"
+                                    size: 12
+                                    color: dialog.warningColor
+                                    visible: !dialog.copiedFirewallCmd
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                Text {
+                                    text: dialog.copiedFirewallCmd ? qsTr("✓ Copied") : qsTr("Copy command")
+                                    color: dialog.copiedFirewallCmd ? dialog.successColor : dialog.warningColor
+                                    font.family: "iA Writer Mono"
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+
+                            MouseArea {
+                                id: copyFwArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    TaskModel.copyToClipboard(SyncEngine.firewallFixCommand)
+                                    dialog.copiedFirewallCmd = true
+                                    resetFirewallCopyTimer.restart()
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredHeight: 28
+                            Layout.preferredWidth: recheckFwTxt.implicitWidth + 16
+                            radius: 6
+                            color: recheckFwArea.containsMouse ? Qt.rgba(Theme.foreground.r, Theme.foreground.g, Theme.foreground.b, 0.08) : "transparent"
+                            border.color: Theme.border
+                            border.width: 1
+
+                            Text {
+                                id: recheckFwTxt
+                                anchors.centerIn: parent
+                                text: qsTr("Recheck")
+                                color: Theme.foreground
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 11
+                            }
+
+                            MouseArea {
+                                id: recheckFwArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: SyncEngine.refreshFirewallStatus()
+                            }
+                        }
+                    }
                 }
             }
 

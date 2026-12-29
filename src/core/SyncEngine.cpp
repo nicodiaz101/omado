@@ -6,7 +6,12 @@
 #include <QClipboard>
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QDBusObjectPath>
+#include <QDBusReply>
+#include <QDBusVariant>
 #include <QDebug>
+#include <QFile>
+#include <QFileInfo>
 #include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QHostAddress>
@@ -17,8 +22,10 @@
 #include <QNetworkInterface>
 #include <QPointer>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QTextStream>
 #include <QtEndian>
 
 SyncEngine::SyncEngine(LocalRepository *repo, bool isDaemonMode, QObject *parent)
@@ -118,6 +125,8 @@ void SyncEngine::initializeMesh(const QString &pendingIdentityPrivKeyB64,
             QTimer::singleShot(2500, guard.data(), &SyncEngine::runTombstoneCompaction);
         } else {
             guard->pollRemoteMeshStatus();
+            guard->setupFirewallWatcher();
+            guard->refreshFirewallStatus();
         }
 
         if (!guard->m_testModeOverride) {
@@ -360,6 +369,7 @@ void SyncEngine::refreshMeshStatus() {
     if (!m_isDaemonMode && !QStandardPaths::isTestModeEnabled()) {
         pollRemoteMeshStatus();
     }
+    refreshFirewallStatus();
 }
 
 void SyncEngine::pollRemoteMeshStatus() {
@@ -404,6 +414,7 @@ void SyncEngine::pollRemoteMeshStatus() {
         m_qrVersion++;
         updateJoinQrPayload();
         emit meshStateChanged();
+        refreshFirewallStatus();
     }
     if (peersDiff) emit peersChanged();
 }
@@ -904,6 +915,7 @@ void SyncEngine::createMeshGroup(const QString &deviceName) {
         });
     }
     activateLoadedCredentials(m_preferredPort, m_enableDiscovery);
+    refreshFirewallStatus();
 }
 
 void SyncEngine::applyJoinedMesh(MeshCrypto::JoinUriParams &&params) {
@@ -938,6 +950,7 @@ void SyncEngine::applyJoinedMesh(MeshCrypto::JoinUriParams &&params) {
         });
     }
     activateLoadedCredentials(m_preferredPort, m_enableDiscovery);
+    refreshFirewallStatus();
 
     if (m_isDaemonMode && !peerIp.isEmpty() && peerPort > 0) {
         dialPeerNow(peerIp, peerPort, peerDid);
@@ -1044,6 +1057,7 @@ bool SyncEngine::startReversePairing(const QString &deviceName,
     m_pairQrVersion++;
     updatePairQrPayload();
     m_pairCountdownTimer->start();
+    refreshFirewallStatus();
     emit pairingStateChanged();
     return true;
 }
@@ -1082,6 +1096,7 @@ void SyncEngine::stopReversePairing() {
     if (wasActive) {
         m_pairQrVersion++;
         updatePairQrPayload();
+        refreshFirewallStatus();
         emit pairingStateChanged();
     }
 }
@@ -1302,4 +1317,307 @@ QString SyncEngine::pickBestLanIpv4() {
         }
     }
     return QStringLiteral("127.0.0.1");
+}
+
+QString SyncEngine::buildUfwAllowCommand(quint16 port) {
+    const quint16 effectivePort = port > 0 ? port : kDefaultMeshPort;
+    return QStringLiteral(
+               "sudo ufw allow from 192.168.0.0/16 to any port %1 proto tcp comment 'OmaDo Mesh LAN' && "
+               "sudo ufw allow from 10.0.0.0/8 to any port %1 proto tcp comment 'OmaDo Mesh LAN' && "
+               "sudo ufw allow from 172.16.0.0/12 to any port %1 proto tcp comment 'OmaDo Mesh LAN'")
+        .arg(effectivePort);
+}
+
+SyncEngine::UfwFirewallStatus SyncEngine::inspectUfwFiles(const QString &ufwConfPath,
+                                                          const QString &defaultUfwPath,
+                                                          const QString &userRulesPath,
+                                                          quint16 port,
+                                                          int systemdUnitActiveOverride) {
+    UfwFirewallStatus res;
+    if (port == 0) {
+        port = kDefaultMeshPort;
+    }
+
+    auto stripQuotes = [](QString v) {
+        v = v.trimmed();
+        if (v.size() >= 2 && ((v.front() == QLatin1Char('"') && v.back() == QLatin1Char('"'))
+                              || (v.front() == QLatin1Char('\'') && v.back() == QLatin1Char('\'')))) {
+            return v.mid(1, v.size() - 2).trimmed();
+        }
+        return v;
+    };
+
+    QFile confFile(ufwConfPath);
+    if (!confFile.exists() || !confFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return res;
+    }
+    res.ufwPresent = true;
+
+    bool confEnabled = false;
+    QTextStream confStream(&confFile);
+    while (!confStream.atEnd()) {
+        const QString line = confStream.readLine().trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
+            continue;
+        }
+        const int eqIdx = line.indexOf(QLatin1Char('='));
+        if (eqIdx <= 0) {
+            continue;
+        }
+        const QString key = line.left(eqIdx).trimmed();
+        const QString val = stripQuotes(line.mid(eqIdx + 1));
+        if (key.compare(QLatin1String("ENABLED"), Qt::CaseInsensitive) == 0) {
+            confEnabled = (val.compare(QLatin1String("yes"), Qt::CaseInsensitive) == 0
+                           || val.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0
+                           || val == QLatin1String("1"));
+        }
+    }
+
+    if (systemdUnitActiveOverride == 0) {
+        res.ufwActive = false;
+    } else {
+        res.ufwActive = confEnabled;
+    }
+
+    if (!res.ufwActive) {
+        return res;
+    }
+
+    QFile defaultFile(defaultUfwPath);
+    if (defaultFile.exists() && defaultFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QTextStream defStream(&defaultFile);
+        while (!defStream.atEnd()) {
+            const QString line = defStream.readLine().trimmed();
+            if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
+                continue;
+            }
+            const int eqIdx = line.indexOf(QLatin1Char('='));
+            if (eqIdx <= 0) {
+                continue;
+            }
+            const QString key = line.left(eqIdx).trimmed();
+            const QString val = stripQuotes(line.mid(eqIdx + 1)).toUpper();
+            if (key == QLatin1String("DEFAULT_INPUT_POLICY") && val == QLatin1String("ACCEPT")) {
+                res.portAllowed = true;
+                res.blocking = false;
+                return res;
+            }
+        }
+    }
+
+    QFile rulesFile(userRulesPath);
+    if (!rulesFile.exists() || !rulesFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return res;
+    }
+
+    static const QRegularExpression wsRe(QStringLiteral("\\s+"));
+    QTextStream rulesStream(&rulesFile);
+    while (!rulesStream.atEnd()) {
+        const QString line = rulesStream.readLine().trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
+            continue;
+        }
+        if (!line.startsWith(QLatin1String("-A ufw-user-input "))
+            && !line.startsWith(QLatin1String("-A ufw6-user-input "))) {
+            continue;
+        }
+
+        const QStringList tokens = line.split(wsRe, Qt::SkipEmptyParts);
+        QString target;
+        QString inIface;
+        bool hasProto = false;
+        QString proto;
+        bool hasDport = false;
+        QString dportSpec;
+
+        for (int i = 2; i < tokens.size(); ++i) {
+            const QString &tok = tokens.at(i);
+            if (tok == QLatin1String("-j") && i + 1 < tokens.size()) {
+                target = tokens.at(++i);
+            } else if (tok == QLatin1String("-i") && i + 1 < tokens.size()) {
+                inIface = tokens.at(++i);
+            } else if (tok == QLatin1String("-p") && i + 1 < tokens.size()) {
+                hasProto = true;
+                proto = tokens.at(++i);
+            } else if ((tok == QLatin1String("--dport") || tok == QLatin1String("--dports"))
+                       && i + 1 < tokens.size()) {
+                hasDport = true;
+                dportSpec = tokens.at(++i);
+            }
+        }
+
+        if (target != QLatin1String("ACCEPT") && target != QLatin1String("ufw-user-limit-accept")) {
+            continue;
+        }
+        if (inIface == QLatin1String("lo")) {
+            continue;
+        }
+        if (hasProto && proto.compare(QLatin1String("tcp"), Qt::CaseInsensitive) != 0) {
+            continue;
+        }
+        if (!hasDport) {
+            res.portAllowed = true;
+            break;
+        }
+
+        const QStringList portParts = dportSpec.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        for (const QString &part : portParts) {
+            const int colonIdx = part.indexOf(QLatin1Char(':'));
+            if (colonIdx > 0) {
+                bool okA = false;
+                bool okB = false;
+                const uint a = part.left(colonIdx).toUInt(&okA);
+                const uint b = part.mid(colonIdx + 1).toUInt(&okB);
+                if (okA && okB && a <= port && port <= b) {
+                    res.portAllowed = true;
+                    break;
+                }
+            } else {
+                bool okN = false;
+                const uint n = part.toUInt(&okN);
+                if (okN && n == port) {
+                    res.portAllowed = true;
+                    break;
+                }
+            }
+        }
+        if (res.portAllowed) {
+            break;
+        }
+    }
+
+    res.blocking = res.ufwActive && !res.portAllowed;
+    return res;
+}
+
+int SyncEngine::querySystemdUfwActive() {
+    if (QStandardPaths::isTestModeEnabled()) {
+        return -1;
+    }
+    QDBusConnection bus = QDBusConnection::systemBus();
+    if (!bus.isConnected()) {
+        return -1;
+    }
+
+    QDBusMessage getUnitMsg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.systemd1"),
+        QStringLiteral("/org/freedesktop/systemd1"),
+        QStringLiteral("org.freedesktop.systemd1.Manager"),
+        QStringLiteral("GetUnit"));
+    getUnitMsg << QStringLiteral("ufw.service");
+    const QDBusReply<QDBusObjectPath> unitReply = bus.call(getUnitMsg, QDBus::Block, 300);
+    if (!unitReply.isValid() || unitReply.value().path().isEmpty()) {
+        return -1;
+    }
+
+    QDBusMessage propMsg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.systemd1"),
+        unitReply.value().path(),
+        QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("Get"));
+    propMsg << QStringLiteral("org.freedesktop.systemd1.Unit")
+            << QStringLiteral("ActiveState");
+    const QDBusReply<QDBusVariant> propReply = bus.call(propMsg, QDBus::Block, 300);
+    if (!propReply.isValid()) {
+        return -1;
+    }
+
+    const QString state = propReply.value().variant().toString().trimmed().toLower();
+    if (state == QLatin1String("active") || state == QLatin1String("reloading")) {
+        return 1;
+    }
+    if (state == QLatin1String("inactive") || state == QLatin1String("failed")) {
+        return 0;
+    }
+    return -1;
+}
+
+quint16 SyncEngine::effectiveMeshPort() const {
+    if (isPairingActive() && pairingPort() > 0) {
+        return pairingPort();
+    }
+    if (m_listenPort > 0) {
+        return m_listenPort;
+    }
+    if (m_remoteListenPort > 0) {
+        return m_remoteListenPort;
+    }
+    return kDefaultMeshPort;
+}
+
+void SyncEngine::setupFirewallWatcher() {
+    if (m_isDaemonMode || QStandardPaths::isTestModeEnabled()) {
+        return;
+    }
+    if (!m_firewallDebounceTimer) {
+        m_firewallDebounceTimer = new QTimer(this);
+        m_firewallDebounceTimer->setSingleShot(true);
+        m_firewallDebounceTimer->setInterval(250);
+        connect(m_firewallDebounceTimer, &QTimer::timeout, this, &SyncEngine::refreshFirewallStatus);
+    }
+    if (!m_firewallWatcher) {
+        m_firewallWatcher = new QFileSystemWatcher(this);
+        auto onFsChange = [this](const QString &) {
+            rearmFirewallWatcherPaths();
+            if (m_firewallDebounceTimer) {
+                m_firewallDebounceTimer->start();
+            }
+        };
+        connect(m_firewallWatcher, &QFileSystemWatcher::directoryChanged, this, onFsChange);
+        connect(m_firewallWatcher, &QFileSystemWatcher::fileChanged, this, onFsChange);
+    }
+    rearmFirewallWatcherPaths();
+}
+
+void SyncEngine::rearmFirewallWatcherPaths() {
+    if (!m_firewallWatcher) {
+        return;
+    }
+    const QStringList candidates = {
+        QStringLiteral("/etc/ufw"),
+        QStringLiteral("/etc/ufw/ufw.conf"),
+        QStringLiteral("/etc/ufw/user.rules"),
+        QStringLiteral("/etc/default/ufw"),
+    };
+    const QStringList watchedDirs = m_firewallWatcher->directories();
+    const QStringList watchedFiles = m_firewallWatcher->files();
+    for (const QString &path : candidates) {
+        QFileInfo info(path);
+        if (!info.exists()) {
+            continue;
+        }
+        if (info.isDir()) {
+            if (!watchedDirs.contains(path)) {
+                m_firewallWatcher->addPath(path);
+            }
+        } else {
+            if (!watchedFiles.contains(path)) {
+                m_firewallWatcher->addPath(path);
+            }
+        }
+    }
+}
+
+void SyncEngine::refreshFirewallStatus() {
+    const quint16 port = effectiveMeshPort();
+    if (QStandardPaths::isTestModeEnabled()) {
+        if (port != m_firewallPort) {
+            m_firewallPort = port;
+            emit firewallStatusChanged();
+        }
+        return;
+    }
+
+    const UfwFirewallStatus res = inspectUfwFiles(
+        QStringLiteral("/etc/ufw/ufw.conf"),
+        QStringLiteral("/etc/default/ufw"),
+        QStringLiteral("/etc/ufw/user.rules"),
+        port,
+        querySystemdUfwActive());
+
+    if (res.blocking != m_firewallBlocking || port != m_firewallPort) {
+        m_firewallBlocking = res.blocking;
+        m_firewallPort = port;
+        emit firewallStatusChanged();
+    }
 }

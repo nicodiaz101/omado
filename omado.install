@@ -1,10 +1,23 @@
+_print_ufw_mesh_notice() {
+    if [ -f /etc/ufw/ufw.conf ] \
+       && grep -Eqi '^[[:space:]]*ENABLED[[:space:]]*=[[:space:]]*yes' /etc/ufw/ufw.conf 2>/dev/null \
+       && [ -r /etc/ufw/user.rules ] \
+       && ! grep -Eq -- '-A[[:space:]]+ufw-user-input.*-p[[:space:]]+tcp.*--dports?[[:space:]]+[^[:space:]]*47831.*-j[[:space:]]+ACCEPT' /etc/ufw/user.rules 2>/dev/null; then
+        echo "==> UFW appears active without an allow rule for OmaDo P2P Mesh (47831/tcp)."
+        echo "    To enable LAN sync, run:"
+        echo "    sudo ufw allow from 192.168.0.0/16 to any port 47831 proto tcp comment 'OmaDo Mesh LAN' && sudo ufw allow from 10.0.0.0/8 to any port 47831 proto tcp comment 'OmaDo Mesh LAN' && sudo ufw allow from 172.16.0.0/12 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+    fi
+}
+
 post_install() {
     systemctl --global enable omado.service 2>/dev/null || true
+    _print_ufw_mesh_notice
 }
 
 post_upgrade() {
     systemctl --global enable omado.service 2>/dev/null || true
     echo "==> OmaDo upgraded. Restart your user daemon if running: systemctl --user restart omado.service"
+    _print_ufw_mesh_notice
 }
 
 pre_remove() {

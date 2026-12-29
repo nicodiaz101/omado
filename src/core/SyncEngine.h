@@ -5,6 +5,7 @@
 #include "MeshPeerSession.h"
 
 #include <QDateTime>
+#include <QFileSystemWatcher>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -36,8 +37,18 @@ class SyncEngine : public QObject {
     Q_PROPERTY(int pairingSecondsLeft READ pairingSecondsLeft NOTIFY pairingStateChanged)
     Q_PROPERTY(int pairQrVersion READ pairQrVersion NOTIFY pairingStateChanged)
     Q_PROPERTY(QString meshError READ meshError NOTIFY meshErrorChanged)
+    Q_PROPERTY(bool firewallBlocking READ firewallBlocking NOTIFY firewallStatusChanged)
+    Q_PROPERTY(int firewallPort READ firewallPort NOTIFY firewallStatusChanged)
+    Q_PROPERTY(QString firewallFixCommand READ firewallFixCommand NOTIFY firewallStatusChanged)
 
 public:
+    struct UfwFirewallStatus {
+        bool ufwPresent = false;
+        bool ufwActive = false;
+        bool portAllowed = false;
+        bool blocking = false;
+    };
+
     static constexpr quint16 kDefaultMeshPort = 47831;
     static constexpr int kTieBreakWaitMs = 1500;
     static constexpr int kTieBreakJitterMaxMs = 300;
@@ -78,9 +89,19 @@ public:
     int pairQrVersion() const { return m_pairQrVersion; }
     quint16 pairingPort() const { return m_pairServer ? m_pairServer->serverPort() : 0; }
     QString meshError() const { return m_meshError; }
+    bool firewallBlocking() const { return m_firewallBlocking; }
+    quint16 firewallPort() const { return m_firewallPort; }
+    QString firewallFixCommand() const { return buildUfwAllowCommand(m_firewallPort); }
 
     Q_INVOKABLE void syncNow();
     Q_INVOKABLE void scheduleSync(int delayMs = 500);
+    Q_INVOKABLE void refreshFirewallStatus();
+    static UfwFirewallStatus inspectUfwFiles(const QString &ufwConfPath,
+                                             const QString &defaultUfwPath,
+                                             const QString &userRulesPath,
+                                             quint16 port,
+                                             int systemdUnitActiveOverride = -1);
+    static QString buildUfwAllowCommand(quint16 port);
     void startPeriodicSync(int intervalMs = 300'000);
     void stopPeriodicSync();
 
@@ -120,6 +141,7 @@ signals:
     void pairingStateChanged();
     void reversePairingCompleted(const QString &inviterDeviceName);
     void meshErrorChanged();
+    void firewallStatusChanged();
     void peersChanged();
     void remoteDataApplied(int appliedCount);
     void peerRejected(const QString &peerDeviceId, const QString &errorCode);
@@ -167,6 +189,10 @@ private:
     void updatePairQrPayload();
     void pollRemoteMeshStatus();
     void setMeshError(const QString &err);
+    void setupFirewallWatcher();
+    void rearmFirewallWatcherPaths();
+    quint16 effectiveMeshPort() const;
+    static int querySystemdUfwActive();
     static QString pickBestLanIpv4();
 
     LocalRepository               *m_repo = nullptr;
@@ -177,6 +203,10 @@ private:
     QTimer                        *m_timer = nullptr;
     QTimer                        *m_debounceTimer = nullptr;
     QTimer                        *m_compactionTimer = nullptr;
+    QFileSystemWatcher            *m_firewallWatcher = nullptr;
+    QTimer                        *m_firewallDebounceTimer = nullptr;
+    bool                           m_firewallBlocking = false;
+    quint16                        m_firewallPort = kDefaultMeshPort;
     QTcpServer                    *m_pairServer = nullptr;
     QTimer                        *m_pairCountdownTimer = nullptr;
     MeshCrypto::X25519KeyPair      m_pairEphKeys;

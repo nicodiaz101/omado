@@ -74,13 +74,31 @@ else
         echo -e "${GREEN}✓ Servicio systemd de usuario (omado.service) activado.${NC}"
     fi
 
-    # Optional LAN firewall rules for OmaDo v3 P2P mesh (47831/tcp + mDNS 5353/udp) if ufw is active
-    if command -v ufw &> /dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-        echo -e "${YELLOW}ℹ Se detectó ufw activo. Para sincronizar en LAN (malla P2P OmaDo v3), ejecuta:${NC}"
-        echo -e "  sudo ufw allow from 192.168.0.0/16 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
-        echo -e "  sudo ufw allow from 10.0.0.0/8 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
-        echo -e "  sudo ufw allow from 172.16.0.0/12 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
-        echo -e "  sudo ufw allow from 192.168.0.0/16 to any port 5353 proto udp comment 'OmaDo mDNS LAN'"
+    # Optional LAN firewall rules for OmaDo v3 P2P mesh (47831/tcp) if ufw is active
+    if command -v ufw &> /dev/null && [ -f /etc/ufw/ufw.conf ] \
+       && grep -Eqi '^[[:space:]]*ENABLED[[:space:]]*=[[:space:]]*yes' /etc/ufw/ufw.conf 2>/dev/null \
+       && ! grep -Eq -- '-A[[:space:]]+ufw-user-input.*-p[[:space:]]+tcp.*--dports?[[:space:]]+[^[:space:]]*47831.*-j[[:space:]]+ACCEPT' /etc/ufw/user.rules 2>/dev/null; then
+        echo -e "${YELLOW}ℹ Se detectó UFW activo sin regla para OmaDo Mesh (puerto 47831/tcp).${NC}"
+        if [ -t 0 ]; then
+            read -r -p "¿Querés abrir el puerto 47831/tcp para tu LAN ahora? [S/n] " REPLY
+            REPLY="${REPLY:-S}"
+            if [[ "$REPLY" =~ ^[SsYy]$ ]]; then
+                sudo ufw allow from 192.168.0.0/16 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'
+                sudo ufw allow from 10.0.0.0/8 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'
+                sudo ufw allow from 172.16.0.0/12 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'
+                echo -e "${GREEN}✓ Reglas de UFW aplicadas para OmaDo Mesh.${NC}"
+            else
+                echo -e "  Podés abrirlo luego ejecutando:"
+                echo -e "  sudo ufw allow from 192.168.0.0/16 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+                echo -e "  sudo ufw allow from 10.0.0.0/8 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+                echo -e "  sudo ufw allow from 172.16.0.0/12 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+            fi
+        else
+            echo -e "  Para sincronizar en LAN (malla P2P OmaDo v3), ejecuta:"
+            echo -e "  sudo ufw allow from 192.168.0.0/16 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+            echo -e "  sudo ufw allow from 10.0.0.0/8 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+            echo -e "  sudo ufw allow from 172.16.0.0/12 to any port 47831 proto tcp comment 'OmaDo Mesh LAN'"
+        fi
     fi
 
     # Configure Hyprland floating window rule if Omarchy/Hyprland config exists

@@ -275,5 +275,9 @@
   "Scan this QR from a paired device": "Scan this QR from a paired device",
   "Waiting for encrypted LAN invite... (%1s)": "Waiting for encrypted LAN invite... (%1s)",
   "Regenerate": "Regenerate",
-  "Or paste pairing URI manually": "Or paste pairing URI manually"
+  "Or paste pairing URI manually": "Or paste pairing URI manually",
+  "Firewall (UFW) is blocking port %1/tcp": "Firewall (UFW) is blocking port %1/tcp",
+  "Other devices on your LAN won't be able to pair or sync until you allow this port. Run this command in a terminal:": "Other devices on your LAN won't be able to pair or sync until you allow this port. Run this command in a terminal:",
+  "Copy command": "Copy command",
+  "Recheck": "Recheck"
 }

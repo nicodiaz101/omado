@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QDateTime>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
@@ -496,6 +497,128 @@ private slots:
         QObject::disconnect(c1);
         QObject::disconnect(c2);
         laptop.sync->setQrImageProvider(nullptr);
+    }
+
+    void testUfwFirewallDetection() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto writeFile = [&](const QString &name, const QByteArray &content) -> QString {
+            const QString path = dir.path() + QLatin1Char('/') + name;
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                return QString();
+            }
+            f.write(content);
+            f.close();
+            return path;
+        };
+
+        const QString missingConf = dir.path() + QStringLiteral("/missing.conf");
+        const QString defDrop = writeFile(QStringLiteral("default_drop"), "DEFAULT_INPUT_POLICY=\"DROP\"\n");
+        const QString defAccept = writeFile(QStringLiteral("default_accept"), "DEFAULT_INPUT_POLICY=\"ACCEPT\"\n");
+        const QString confNo = writeFile(QStringLiteral("ufw_no.conf"), "ENABLED=no\n");
+        const QString confYes = writeFile(QStringLiteral("ufw_yes.conf"), "# UFW config\nENABLED=yes\n");
+        const QString omarchyDefaultRules = writeFile(
+            QStringLiteral("rules_omarchy"),
+            "*filter\n"
+            ":ufw-user-input - [0:0]\n"
+            "-A ufw-user-input -p udp --dport 53317 -j ACCEPT\n"
+            "-A ufw-user-input -p tcp --dport 53317 -j ACCEPT\n"
+            "COMMIT\n");
+        const QString udpOnlyRules = writeFile(
+            QStringLiteral("rules_udp"),
+            "-A ufw-user-input -p udp --dport 47831 -j ACCEPT\n");
+        const QString dropRules = writeFile(
+            QStringLiteral("rules_drop"),
+            "-A ufw-user-input -p tcp --dport 47831 -j DROP\n");
+        const QString allowTcp47831 = writeFile(
+            QStringLiteral("rules_allow_tcp"),
+            "-A ufw-user-input -p tcp --dport 47831 -s 192.168.0.0/16 -j ACCEPT\n");
+        const QString allowRange = writeFile(
+            QStringLiteral("rules_allow_range"),
+            "-A ufw-user-input -p tcp -m multiport --dports 47830:47840 -j ACCEPT\n");
+        const QString allowSubnet = writeFile(
+            QStringLiteral("rules_allow_subnet"),
+            "-A ufw-user-input -s 192.168.0.0/16 -j ACCEPT\n");
+        const QString allowLoopback = writeFile(
+            QStringLiteral("rules_allow_lo"),
+            "-A ufw-user-input -i lo -j ACCEPT\n");
+
+        // 1. Missing ufw.conf
+        {
+            const auto st = SyncEngine::inspectUfwFiles(missingConf, defDrop, omarchyDefaultRules, 47831);
+            QVERIFY(!st.ufwPresent);
+            QVERIFY(!st.blocking);
+        }
+        // 2. ENABLED=no
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confNo, defDrop, omarchyDefaultRules, 47831);
+            QVERIFY(st.ufwPresent);
+            QVERIFY(!st.ufwActive);
+            QVERIFY(!st.blocking);
+        }
+        // 3. ENABLED=yes with systemd unit inactive
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confYes, defDrop, omarchyDefaultRules, 47831, 0);
+            QVERIFY(!st.ufwActive);
+            QVERIFY(!st.blocking);
+        }
+        // 4. ENABLED=yes with DEFAULT_INPUT_POLICY="ACCEPT"
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confYes, defAccept, omarchyDefaultRules, 47831, 1);
+            QVERIFY(st.portAllowed);
+            QVERIFY(!st.blocking);
+        }
+        // 5. ENABLED=yes with Omarchy default user.rules (only 53317)
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confYes, defDrop, omarchyDefaultRules, 47831, 1);
+            QVERIFY(st.ufwActive);
+            QVERIFY(!st.portAllowed);
+            QVERIFY(st.blocking);
+        }
+        // 6. UDP-only 47831 rule
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confYes, defDrop, udpOnlyRules, 47831, 1);
+            QVERIFY(!st.portAllowed);
+            QVERIFY(st.blocking);
+        }
+        // 7. DROP rule on TCP 47831
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confYes, defDrop, dropRules, 47831, 1);
+            QVERIFY(!st.portAllowed);
+            QVERIFY(st.blocking);
+        }
+        // 8. TCP 47831 ACCEPT rule
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confYes, defDrop, allowTcp47831, 47831, 1);
+            QVERIFY(st.portAllowed);
+            QVERIFY(!st.blocking);
+        }
+        // 9. Multiport range covering 47831
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confYes, defDrop, allowRange, 47831, 1);
+            QVERIFY(st.portAllowed);
+            QVERIFY(!st.blocking);
+        }
+        // 10. Subnet-wide allow without dport
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confYes, defDrop, allowSubnet, 47831, 1);
+            QVERIFY(st.portAllowed);
+            QVERIFY(!st.blocking);
+        }
+        // 11. Loopback-only allow
+        {
+            const auto st = SyncEngine::inspectUfwFiles(confYes, defDrop, allowLoopback, 47831, 1);
+            QVERIFY(!st.portAllowed);
+            QVERIFY(st.blocking);
+        }
+        // 12. Fix command format
+        const QString cmd = SyncEngine::buildUfwAllowCommand(47831);
+        QVERIFY(cmd.contains(QStringLiteral("192.168.0.0/16")));
+        QVERIFY(cmd.contains(QStringLiteral("10.0.0.0/8")));
+        QVERIFY(cmd.contains(QStringLiteral("172.16.0.0/12")));
+        QVERIFY(cmd.contains(QStringLiteral("port 47831 proto tcp")));
     }
 };
 

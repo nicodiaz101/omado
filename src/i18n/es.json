@@ -275,5 +275,9 @@
   "Scan this QR from a paired device": "Escaneá este QR desde un dispositivo enlazado",
   "Waiting for encrypted LAN invite... (%1s)": "Esperando invitación cifrada por LAN... (%1s)",
   "Regenerate": "Regenerar",
-  "Or paste pairing URI manually": "O pegar URI de enlace manualmente"
+  "Or paste pairing URI manually": "O pegar URI de enlace manualmente",
+  "Firewall (UFW) is blocking port %1/tcp": "El firewall (UFW) está bloqueando el puerto %1/tcp",
+  "Other devices on your LAN won't be able to pair or sync until you allow this port. Run this command in a terminal:": "Otros dispositivos en tu LAN no podrán vincularse ni sincronizar hasta que abras este puerto. Ejecutá este comando en la terminal:",
+  "Copy command": "Copiar comando",
+  "Recheck": "Volver a comprobar"
 }
