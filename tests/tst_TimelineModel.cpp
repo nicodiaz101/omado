@@ -262,6 +262,62 @@ private slots:
         }
         QVERIFY(foundSnoozed);
     }
+
+    void testModeSwitchClearsStaleEntriesAndActiveDefersReload() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("omado.db"));
+        Database db(dbPath);
+        QVERIFY(db.initialize());
+        LocalRepository repo(dbPath);
+
+        const QDate today = QDate::currentDate();
+        const QDate tomorrow = today.addDays(1);
+        const QDateTime nowLocal(today, QTime(10, 0), QTimeZone::LocalTime);
+
+        Task todayTask;
+        todayTask.id = QStringLiteral("task-today");
+        todayTask.listId = QString::fromLatin1(TaskList::kInboxListId);
+        todayTask.title = QStringLiteral("Today Task");
+        todayTask.isMyDay = true;
+        todayTask.dueAt = today.toString(Qt::ISODate);
+        todayTask.dueHasTime = false;
+        QVERIFY(!repo.createTask(todayTask).result().id.isEmpty());
+
+        Task tomorrowTask;
+        tomorrowTask.id = QStringLiteral("task-tomorrow");
+        tomorrowTask.listId = QString::fromLatin1(TaskList::kInboxListId);
+        tomorrowTask.title = QStringLiteral("Tomorrow Task");
+        tomorrowTask.dueAt = tomorrow.toString(Qt::ISODate);
+        tomorrowTask.dueHasTime = false;
+        QVERIFY(!repo.createTask(tomorrowTask).result().id.isEmpty());
+
+        TimelineModel model(&repo);
+        model.setClockForTesting([nowLocal]() { return nowLocal; });
+        model.setMode(TimelineModel::FullTimeline);
+        QTRY_COMPARE_WITH_TIMEOUT(model.taskCount(), 2, 3000);
+        QVERIFY(!model.isLoading());
+
+        // Deactivate view (simulates switching to a custom list)
+        model.setActive(false);
+
+        // Switching mode while inactive must synchronously clear stale FullTimeline rows
+        model.setMode(TimelineModel::MyDayOnly);
+        QCOMPARE(model.rowCount(), 0);
+        QCOMPARE(model.taskCount(), 0);
+        QCOMPARE(model.eventCount(), 0);
+
+        // Reload must remain deferred while inactive
+        model.reload();
+        QVERIFY(!model.isLoading());
+        QCOMPARE(model.rowCount(), 0);
+
+        // Re-activating triggers reload for MyDayOnly without flashing FullTimeline
+        model.setActive(true);
+        QVERIFY(model.isLoading());
+        QTRY_VERIFY_WITH_TIMEOUT(!model.isLoading(), 3000);
+        QCOMPARE(model.taskCount(), 1);
+    }
 };
 
 QTEST_MAIN(tst_TimelineModel)

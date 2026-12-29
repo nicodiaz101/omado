@@ -15,6 +15,9 @@ Item {
     property alias inputBar: inputBar
     readonly property bool isTimelineView: TaskModel.currentListId === "special-myday"
                                            || TaskModel.currentListId === "special-schedule"
+    readonly property int expectedTimelineMode: TaskModel.currentListId === "special-schedule"
+                                                ? TimelineModel.FullTimeline
+                                                : TimelineModel.MyDayOnly
 
     function syncTimelineMode() {
         TimelineModel.hideCompleted = TaskModel.hideCompleted
@@ -23,6 +26,7 @@ Item {
         } else if (TaskModel.currentListId === "special-myday") {
             TimelineModel.mode = TimelineModel.MyDayOnly
         }
+        TimelineModel.active = root.isTimelineView
     }
 
     Connections {
@@ -452,7 +456,9 @@ Item {
                                 id: countText
                                 anchors.centerIn: parent
                                 text: {
-                                    var n = root.isTimelineView ? TimelineModel.taskCount : TaskModel.count
+                                    var n = root.isTimelineView
+                                        ? (TimelineModel.mode === root.expectedTimelineMode ? TimelineModel.taskCount : 0)
+                                        : TaskModel.count
                                     return n + (n === 1 ? " " + qsTr("task") : " " + qsTr("tasks"))
                                 }
                                 color: Theme.foreground
@@ -469,63 +475,64 @@ Item {
                     }
                 }
 
-                // Timeline View (My Day & Timeline)
-                TimelineListView {
-                    id: timelineView
-                    visible: root.isTimelineView
+                // Main View Container (prevents layout jump between Timeline and List)
+                Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.leftMargin: 12
                     Layout.rightMargin: 12
                     Layout.bottomMargin: 8
-                }
 
-                // Classic Tasks List (Tasks & Custom Lists)
-                ListView {
-                    id: listView
-                    visible: !root.isTimelineView
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.leftMargin: 12
-                    Layout.rightMargin: 12
-                    Layout.bottomMargin: 8
-                    spacing: 4
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
+                    // Timeline View (My Day & Timeline)
+                    TimelineListView {
+                        id: timelineView
+                        anchors.fill: parent
+                        visible: root.isTimelineView && TimelineModel.mode === root.expectedTimelineMode
+                    }
 
-                    model: TaskModel
-                    delegate: TaskDelegate {}
+                    // Classic Tasks List (Tasks & Custom Lists)
+                    ListView {
+                        id: listView
+                        anchors.fill: parent
+                        visible: !root.isTimelineView
+                        spacing: 4
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
 
-                    // Empty state placeholder
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 12
-                        visible: TaskModel.count === 0
+                        model: TaskModel
+                        delegate: TaskDelegate {}
 
-                        AppIcon {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            name: "tasks"
-                            size: 32
-                            color: Theme.border
-                            opacity: 0.6
-                        }
+                        // Empty state placeholder
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 12
+                            visible: !TaskModel.loading && TaskModel.count === 0
 
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: qsTr("No pending tasks")
-                            color: Theme.foreground
-                            opacity: 0.4
-                            font.family: "iA Writer Mono"
-                            font.pixelSize: 13
-                        }
+                            AppIcon {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                name: "tasks"
+                                size: 32
+                                color: Theme.border
+                                opacity: 0.6
+                            }
 
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: qsTr("Type below or press N to create one")
-                            color: Theme.foreground
-                            opacity: 0.25
-                            font.family: "iA Writer Mono"
-                            font.pixelSize: 11
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: qsTr("No pending tasks")
+                                color: Theme.foreground
+                                opacity: 0.4
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 13
+                            }
+
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: qsTr("Type below or press N to create one")
+                                color: Theme.foreground
+                                opacity: 0.25
+                                font.family: "iA Writer Mono"
+                                font.pixelSize: 11
+                            }
                         }
                     }
                 }

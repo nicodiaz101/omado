@@ -17,6 +17,8 @@ class WeatherService;
 class TimelineModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int mode READ mode WRITE setMode NOTIFY modeChanged)
+    Q_PROPERTY(bool active READ isActive WRITE setActive NOTIFY activeChanged)
+    Q_PROPERTY(bool loading READ isLoading NOTIFY loadingChanged)
     Q_PROPERTY(bool hideCompleted READ hideCompleted WRITE setHideCompleted NOTIFY hideCompletedChanged)
     Q_PROPERTY(int count READ rowCount NOTIFY countsChanged)
     Q_PROPERTY(int taskCount READ taskCount NOTIFY countsChanged)
@@ -69,6 +71,11 @@ public:
     int mode() const { return static_cast<int>(m_mode); }
     void setMode(int mode);
 
+    bool isActive() const { return m_active; }
+    void setActive(bool active);
+
+    bool isLoading() const { return m_loading; }
+
     bool hideCompleted() const { return m_hideCompleted; }
     void setHideCompleted(bool hide);
 
@@ -85,6 +92,8 @@ public:
 
 signals:
     void modeChanged();
+    void activeChanged();
+    void loadingChanged();
     void hideCompletedChanged();
     void countsChanged();
     void currentTimeChanged();
@@ -124,11 +133,16 @@ private:
     QString formatDayLabel(const QDate &day, const QDate &today) const;
     QStringList buildRemindersSummary(const Task &task, const QString &dayIso) const;
     void rebuildEntries();
+    void clearEntries();
+    void setLoading(bool loading);
     void updateNowTimerState();
 
     LocalRepository           *m_repo = nullptr;
     WeatherService            *m_weather = nullptr;
     Mode                       m_mode = MyDayOnly;
+    bool                       m_active = true;
+    bool                       m_loading = false;
+    bool                       m_needsReload = false;
     bool                       m_hideCompleted = false;
     bool                       m_windowActive = true;
     quint64                    m_generation = 0;

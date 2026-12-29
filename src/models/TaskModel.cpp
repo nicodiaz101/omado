@@ -133,6 +133,10 @@ TaskModel::TaskModel(LocalRepository *repo, SyncEngine *sync, QObject *parent)
         resetPreservingSelection([this]() {
             m_tasks = m_watcher.result();
         });
+        if (m_loading) {
+            m_loading = false;
+            emit loadingChanged();
+        }
     });
 
     connect(&m_overdueWatcher, &QFutureWatcher<QList<Task>>::finished, this, [this]() {
@@ -228,6 +232,16 @@ void TaskModel::setSortByDueDate(bool sort) {
 void TaskModel::setCurrentListId(const QString &id) {
     if (m_currentListId == id) return;
     m_currentListId = id;
+    if (!m_tasks.isEmpty() || !m_visibleIndices.isEmpty() || m_selectedIndex != -1) {
+        beginResetModel();
+        m_tasks.clear();
+        m_visibleIndices.clear();
+        m_selectedIndex = -1;
+        endResetModel();
+        emit selectedIndexChanged();
+        emit selectedTaskChanged();
+        emit countChanged();
+    }
     emit currentListIdChanged();
     loadTasks();
 }
@@ -375,13 +389,29 @@ void TaskModel::loadTasks() {
     loadOverdueSuggestions();
 
     if (m_currentListId == "special-myday") {
+        if (!m_loading) {
+            m_loading = true;
+            emit loadingChanged();
+        }
         m_watcher.setFuture(m_repo->fetchMyDayTasks());
     } else if (m_currentListId == "special-schedule") {
+        if (!m_loading) {
+            m_loading = true;
+            emit loadingChanged();
+        }
         m_watcher.setFuture(m_repo->fetchScheduleTasks());
     } else if (m_currentListId == "special-tasks") {
+        if (!m_loading) {
+            m_loading = true;
+            emit loadingChanged();
+        }
         // Tasks muestra su propia lista Inbox canónica, no todas las listas
         m_watcher.setFuture(m_repo->fetchTasks(QString::fromLatin1(TaskList::kInboxListId)));
     } else if (!m_currentListId.isEmpty()) {
+        if (!m_loading) {
+            m_loading = true;
+            emit loadingChanged();
+        }
         m_watcher.setFuture(m_repo->fetchTasks(m_currentListId));
     } else {
         beginResetModel();
@@ -392,6 +422,10 @@ void TaskModel::loadTasks() {
         emit selectedIndexChanged();
         emit selectedTaskChanged();
         emit countChanged();
+        if (m_loading) {
+            m_loading = false;
+            emit loadingChanged();
+        }
     }
 }
 

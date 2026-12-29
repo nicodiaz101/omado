@@ -130,7 +130,41 @@ void TimelineModel::setMode(int mode) {
     if (m_mode == next) return;
     m_mode = next;
     emit modeChanged();
-    reload();
+    clearEntries();
+    if (m_active) {
+        reload();
+    } else {
+        m_needsReload = true;
+    }
+}
+
+void TimelineModel::setActive(bool active) {
+    if (m_active == active) return;
+    m_active = active;
+    emit activeChanged();
+    if (m_active && m_needsReload) {
+        reload();
+    }
+}
+
+void TimelineModel::setLoading(bool loading) {
+    if (m_loading == loading) return;
+    m_loading = loading;
+    emit loadingChanged();
+}
+
+void TimelineModel::clearEntries() {
+    m_rawTasks.clear();
+    m_rawEvents.clear();
+    if (m_entries.isEmpty() && m_taskCount == 0 && m_eventCount == 0) {
+        return;
+    }
+    beginResetModel();
+    m_entries.clear();
+    m_taskCount = 0;
+    m_eventCount = 0;
+    endResetModel();
+    emit countsChanged();
 }
 
 void TimelineModel::setHideCompleted(bool hide) {
@@ -214,12 +248,21 @@ QHash<int, QByteArray> TimelineModel::roleNames() const {
 
 void TimelineModel::reload() {
     if (!m_repo) {
+        m_needsReload = false;
         m_rawTasks.clear();
         m_rawEvents.clear();
         rebuildEntries();
+        setLoading(false);
         return;
     }
 
+    if (!m_active) {
+        m_needsReload = true;
+        return;
+    }
+
+    m_needsReload = false;
+    setLoading(true);
     updateNowTimerState();
     const quint64 gen = ++m_generation;
     const QDate today = nowLocal().date();
@@ -249,6 +292,7 @@ void TimelineModel::reload() {
             guard->m_rawTasks = std::move(pending->tasks);
             guard->m_rawEvents = std::move(pending->events);
             guard->rebuildEntries();
+            guard->setLoading(false);
         }
     };
 

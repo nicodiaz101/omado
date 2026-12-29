@@ -217,12 +217,12 @@ ListView {
 
     footer: Item {
         width: root.width
-        height: (TimelineModel.taskCount === 0 && TimelineModel.eventCount === 0) ? 100 : 12
+        height: (!TimelineModel.loading && TimelineModel.taskCount === 0 && TimelineModel.eventCount === 0) ? 100 : 12
 
         Column {
             anchors.centerIn: parent
             spacing: 6
-            visible: TimelineModel.taskCount === 0 && TimelineModel.eventCount === 0
+            visible: !TimelineModel.loading && TimelineModel.taskCount === 0 && TimelineModel.eventCount === 0
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter

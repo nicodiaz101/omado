@@ -9,6 +9,7 @@ class SyncEngine;
 class TaskModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(QString currentListId READ currentListId WRITE setCurrentListId NOTIFY currentListIdChanged)
+    Q_PROPERTY(bool loading READ isLoading NOTIFY loadingChanged)
     Q_PROPERTY(int selectedIndex READ selectedIndex WRITE setSelectedIndex NOTIFY selectedIndexChanged)
     Q_PROPERTY(QVariantMap selectedTask READ selectedTask NOTIFY selectedTaskChanged)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
@@ -46,6 +47,8 @@ public:
 
     QString currentListId() const { return m_currentListId; }
     void setCurrentListId(const QString &id);
+
+    bool isLoading() const { return m_loading; }
 
     int selectedIndex() const { return m_selectedIndex; }
     void setSelectedIndex(int idx);
@@ -123,6 +126,7 @@ public:
     
 signals:
     void currentListIdChanged();
+    void loadingChanged();
     void selectedIndexChanged();
     void selectedTaskChanged();
     void countChanged();
@@ -138,6 +142,7 @@ private:
     LocalRepository *m_repo = nullptr;
     SyncEngine      *m_sync = nullptr;
     QString m_currentListId;
+    bool m_loading = false;
     int m_selectedIndex = -1;
     bool m_hideCompleted = false;
     bool m_sortByDueDate = false;
